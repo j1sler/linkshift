@@ -1,0 +1,41 @@
+{
+  "name": "linkshift",
+  "productName": "LinkShift",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Combine two internet connections on Windows for faster downloads",
+  "main": "launch.cjs",
+  "scripts": {
+    "build": "tsc --noEmit && node build.cjs",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "check": "node tests/ui.cjs",
+    "check:live": "node tests/live-ui.cjs",
+    "format": "prettier --write src shared electron mock-engine tests",
+    "engine": "node backend/build.cjs",
+    "release": "node release.cjs",
+    "engine:test": "node backend/build.cjs test"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.2.8",
+    "lucide-react": "^0.562.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "recharts": "^3.6.0",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "electron": "45.8.2",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.58.0",
+    "prettier": "^3.7.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8"
+  }
+}

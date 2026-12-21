@@ -1,0 +1,323 @@
+//! Interface-bound TCP/TLS connections and per-line rate limiting.
+use crate::protocol::Role;
+use rustls::ClientConfig;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+
+/// Token bucket in bytes per second. Zero means unlimited.
+pub struct Limiter {
+    rate: AtomicU64,
+    state: Mutex<(f64, Instant)>,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Self {
+            rate: AtomicU64::new(0),
+            state: Mutex::new((0.0, Instant::now())),
+        }
+    }
+}
+
+impl Limiter {
+    pub fn set_mbps(&self, mbps: f64) {
+        self.rate
+            .store((mbps * 125_000.0) as u64, Ordering::Relaxed);
+    }
+
+    /// Accounts for `n` received bytes and sleeps long enough to honour the rate.
+    pub async fn take(&self, n: usize) {
+        let rate = self.rate.load(Ordering::Relaxed) as f64;
+        if rate <= 0.0 {
+            return;
+        }
+        let wait = {
+            let mut s = self.state.lock().unwrap();
+            let now = Instant::now();
+            let burst = rate * 0.25;
+            s.0 = (s.0 + now.duration_since(s.1).as_secs_f64() * rate).min(burst);
+            s.1 = now;
+            s.0 -= n as f64;
+            if s.0 < 0.0 { -s.0 / rate } else { 0.0 }
+        };
+        if wait > 0.0 {
+            tokio::time::sleep(Duration::from_secs_f64(wait.min(5.0))).await;
+        }
+    }
+}
+
+/// Runtime handles shared by everything that sends traffic over one line.
+#[derive(Default)]
+pub struct LineRt {
+    pub limiter: Limiter,
+    /// Payload bytes received by engine sockets on this line (downloads, proxy, tests).
+    pub rx: AtomicU64,
+    pub tunnels: AtomicUsize,
+    /// Stop using this line once `rx` reaches this many bytes (0 = no cap).
+    /// Downloads check it before every write, so they overshoot by at most
+    /// one network frame per connection.
+    pub cap: AtomicU64,
+    /// Cancelled to close every proxy tunnel on this line (budget reached).
+    cut: Mutex<tokio_util::sync::CancellationToken>,
+}
+
+impl LineRt {
+    pub fn capped(&self) -> bool {
+        let cap = self.cap.load(Ordering::Relaxed);
+        cap > 0 && self.rx.load(Ordering::Relaxed) >= cap
+    }
+    /// Token that fires when this line's tunnels must close.
+    pub fn cut_token(&self) -> tokio_util::sync::CancellationToken {
+        self.cut.lock().unwrap().clone()
+    }
+    /// Closes all proxy tunnels currently placed on this line.
+    pub fn cut_tunnels(&self) {
+        let mut t = self.cut.lock().unwrap();
+        t.cancel();
+        *t = tokio_util::sync::CancellationToken::new();
+    }
+}
+
+/// Where a connection leaves the machine. `local`/`if_index` unset means the
+/// OS chooses (system default routing, VPNs and LAN untouched).
+#[derive(Clone)]
+pub struct NetPath {
+    pub key: String,
+    pub role: Option<Role>,
+    pub local: Option<IpAddr>,
+    pub if_index: Option<u32>,
+    pub rt: Arc<LineRt>,
+}
+
+impl NetPath {
+    pub fn system() -> Self {
+        Self {
+            key: "system".into(),
+            role: None,
+            local: None,
+            if_index: None,
+            rt: Arc::default(),
+        }
+    }
+    pub fn bound(&self) -> bool {
+        self.local.is_some()
+    }
+}
+
+/// Destinations that must never be pinned to a WAN line: loopback, LAN,
+/// link-local, CGNAT (Tailscale 100.64/10), ULA and multicast.
+pub fn is_local_destination(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || v.is_multicast()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v) => {
+            let s = v.segments()[0];
+            v.is_loopback()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || (s & 0xffc0) == 0xfe80
+                || (s & 0xfe00) == 0xfc00
+                || v.to_ipv4_mapped()
+                    .is_some_and(|m| is_local_destination(IpAddr::V4(m)))
+        }
+    }
+}
+
+pub async fn tcp_connect(
+    path: &NetPath,
+    addr: SocketAddr,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    let sock = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    if let Some(local) = path.local {
+        if local.is_ipv4() != addr.is_ipv4() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "address family not available on this line",
+            ));
+        }
+        if let Some(idx) = path.if_index {
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawSocket;
+                crate::win::set_unicast_if(sock.as_raw_socket() as usize, addr.is_ipv4(), idx)?;
+            }
+            #[cfg(not(windows))]
+            let _ = idx;
+        }
+        sock.bind(SocketAddr::new(local, 0))?;
+    }
+    let stream = tokio::time::timeout(timeout, sock.connect(addr))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connection timed out"))??;
+    if let Some(local) = path.local {
+        // Confirm the kernel kept the binding we asked for.
+        if stream.local_addr()?.ip() != local {
+            return Err(io::Error::other(
+                "socket left through an unexpected interface",
+            ));
+        }
+    }
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
+pub fn tls_config() -> Arc<ClientConfig> {
+    static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    CFG.get_or_init(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Also trust the Windows store so enterprise or locally installed roots work.
+        for cert in rustls_native_certs::load_native_certs().certs {
+            let _ = roots.add(cert);
+        }
+        // ring keeps the build free of CMake/NASM. Its provider lacks post-quantum
+        // key exchange, which rustls flags as deprecated; classical TLS 1.2/1.3 remains.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let mut cfg = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("tls versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Arc::new(cfg)
+    })
+    .clone()
+}
+
+pub enum Io {
+    Plain(TcpStream),
+    Tls(Box<TlsStream<TcpStream>>),
+}
+
+impl Io {
+    pub async fn open(
+        path: &NetPath,
+        addr: SocketAddr,
+        tls_host: Option<&str>,
+        timeout: Duration,
+    ) -> io::Result<Io> {
+        let tcp = tcp_connect(path, addr, timeout).await?;
+        match tls_host {
+            None => Ok(Io::Plain(tcp)),
+            Some(host) => {
+                let name =
+                    rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "invalid TLS server name")
+                    })?;
+                let tls = tokio::time::timeout(
+                    timeout,
+                    TlsConnector::from(tls_config()).connect(name, tcp),
+                )
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out")
+                })??;
+                Ok(Io::Tls(Box::new(tls)))
+            }
+        }
+    }
+}
+
+impl AsyncRead for Io {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Io {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_flush(cx),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        }
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+pub async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(Duration::from_secs(10), tokio::net::lookup_host((h, port)))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "name lookup timed out"))??
+            .collect();
+    if addrs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "host name not found",
+        ));
+    }
+    Ok(addrs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_destinations() {
+        for ip in [
+            "127.0.0.1",
+            "192.168.178.1",
+            "10.0.0.1",
+            "100.108.58.125",
+            "169.254.1.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+        ] {
+            assert!(is_local_destination(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "142.250.1.1", "2606:4700::1111", "100.128.0.1"] {
+            assert!(!is_local_destination(ip.parse().unwrap()), "{ip}");
+        }
+    }
+}

@@ -1,0 +1,4 @@
+# Pinned for reproducible engine builds (portable package and CI).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
