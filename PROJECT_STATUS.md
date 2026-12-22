@@ -252,8 +252,17 @@ Still not run: torrent, browsers through the proxy, IPv6.
 
 ### Release 0.2.0, preparation (2026-12-22, night)
 
-- **Status:** In progress. Not published.
+- **Status:** Done. Published as a pre-release on 2026-12-22 with the owner's OK.
 - **Change:** `SECURITY.md`, and `docs/releases/0.2.0-tests-and-reviews.md` with every test, fix and review since 0.1.0. Correction: review 2 closed 8 findings and left 8 partly open, not 7 and 9 as said before.
 - **Evidence:** no known vulnerabilities in 106 crates and 173 npm packages (OSV and `npm audit`, 2026-12-22); no keys, e-mail address or private paths found in the Git history (pattern search). A clean result does not prove there are none. 0.1.0 has 0 downloads.
 - **Package:** contents inspected, unsigned as documented, no private data. `tests/package.cjs` starts and checks it.
-- **Next:** the owner enables private vulnerability reporting and approves publishing.
+- **Release:** https://github.com/j1sler/linkshift/releases/tag/v0.2.0, tag `v0.2.0` on `a412f93`, zip SHA-256 `c6b68999…1f9940`. The public download was checked afterwards: checksum ok, `tests/package.cjs` passed.
+- **Open:** private vulnerability reporting is still off, only the owner can turn it on. SECURITY.md names a fallback.
+- **Next:** the owner updates their own LinkShift. Then an experiment outside the app: two Proton WireGuard tunnels, one per line, without handling the owner's keys in chat.
+
+### Steam speed-up updated (2026-12-23)
+
+- **Status:** Done, pushed.
+- **Change:** README, docs/backend.md, docs/roadmap.md and the 0.2.0 record now give +41 % for Steam in everyday use next to the +30 % from the planned A/B test.
+- **Evidence:** byte counts in Steam's content log for one game: both lines 30.5 GB in 749 s, Ethernet alone 66.6 GB in about 2311 s. Not a controlled test, and the docs say so.
+- **Next:** a planned Steam A/B-B-A run with the released version would make the higher figure solid.

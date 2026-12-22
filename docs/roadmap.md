@@ -21,7 +21,7 @@ Not planned: a system-wide virtual adapter, own bonding servers, torrents and vi
 | Area | State |
 |---|---|
 | Direct HTTP(S) downloads across two lines | **Verified:** +72 % over the faster line on a 3.4 GB file, with checksums |
-| Steam over both lines | **Measured** through opt-in Windows routing: +30 % in a matched A/B (2026-12-21) |
+| Steam over both lines | **Measured** through opt-in Windows routing: +30 % in a matched A/B (2026-12-21), +41 % in everyday use (2026-12-22) |
 | Epic over both lines | **Not reached.** Epic ignores the Windows proxy, and even with its own `-httpproxy` flag its download engine connects directly (both verified live) |
 | App balancing proxy | Opt-in |
 | System-wide interception | **None by default:** no driver, no TUN |

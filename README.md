@@ -17,7 +17,7 @@ Combine two internet connections on Windows, for example Ethernet plus a phone o
 | Feature | Result on the test machine |
 |---|---|
 | **Direct downloads.** Paste an HTTP(S) link; one file is split across both lines and verified. | 3.4 GB Ubuntu ISO: **343.8 Mbps** on both lines vs 197.9 Mbps on Ethernet alone (**+74 %**), checksums verified |
-| **Steam** (opt-in). Steam's download servers are routed through LinkShift, so new Steam connections are spread over both lines. | Same Steam download: **294.2 Mbps** vs 225.7 Mbps on Ethernet alone (**+30 %**) |
+| **Steam** (opt-in). Steam's download servers are routed through LinkShift, so new Steam connections are spread over both lines. | Same 106 GB game: **326 Mbps** on average with both lines vs 231 Mbps on Ethernet alone (**+41 %**), up to **+57 %** over 5½ minutes. That was everyday use; a planned A/B test the day before gave +30 %. See [measurements](docs/backend.md#steam-in-everyday-use-2026-12-22) |
 | **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | 3.4 GB file, three runs on one PC: *Ethernet only* 146, 119 and 142 s with no phone data, *Fastest* 77, 94 and 86 s with 1.2 to 1.6 GB. *Finish within* was on time in both finished runs. Phone data was first underestimated and is now shown as a range, see [measurements](docs/backend.md#live-test-of-goals-and-backup-line-2026-12-22) |
 | **Backup line.** Keep the phone for when Ethernet stops working. | No phone data while Ethernet worked; took over when Ethernet was turned off in LinkShift. Not yet tested by pulling the cable |
 | **Receipts and phone data.** What each download used and saved, and where this month's phone data went. | Receipts count downloaded data only; the phone's interface counted about 7 % more |
@@ -31,7 +31,7 @@ Not every app or download can use two lines, and higher speeds are not guarantee
 | App or download | Status | Notes |
 |---|---|---|
 | Direct HTTP(S) downloads in LinkShift | **Tested** | +74 % in the test above. Needs a server that allows byte ranges; otherwise it falls back to one line. |
-| Steam | **Tested** | +30 % in one A/B test, with the opt-in Steam routing. Restart Steam after turning it on. |
+| Steam | **Tested** | +41 % in everyday use and +30 % in one A/B test, with the opt-in Steam routing. Restart Steam after turning it on. |
 | Browsers (Edge, Chrome, Firefox) | **Experimental, untested** | Can use the local proxy (SOCKS5 `127.0.0.1:47080`). A single file download in a browser is one connection, so it gains nothing. |
 | Torrents (qBittorrent) | **Experimental, untested** | Can use the local proxy for TCP peer connections. UDP (uTP, DHT) is not proxied. A client bound to a VPN interface is left alone. |
 | Epic Games Launcher | **Unsupported** | In both tested setups (the Windows proxy, and Epic's own `-httpproxy` flag) its downloads bypassed the proxy. |

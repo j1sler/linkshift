@@ -108,6 +108,22 @@ A third run was stopped during its last download. Until then: *Ethernet only* 14
 
 **The same iPhone as a Wi-Fi hotspot** (one run each, checksums ok): *Ethernet only* took 117.1 s with nothing over the hotspot, *Fastest* 73.2 s with 1.32 GB over it. At that time LinkShift did not know that this Wi-Fi was a phone, so the receipt could not name the data. That led to the recognition described under [Phones over Wi-Fi](#phones-over-wi-fi-02).
 
+### Steam in everyday use (2026-12-22)
+
+The maintainer downloaded one 106 GB game with an iPhone as the second line. Steam's own log gives the exact bytes at every start and stop, so these averages include every dip while the download ran. Pauses are left out.
+
+| Lines | Downloaded | Time | Average |
+|---|---|---|---|
+| Ethernet, before | 12.2 GB | 449 s | 218 Mbps |
+| **Both** | 10.8 GB | 294 s | 294 Mbps |
+| **Both** | 4.6 GB | 120 s | 306 Mbps |
+| **Both** | 15.2 GB | 335 s | 362 Mbps |
+| Ethernet, after | 54.4 GB | about 1860 s | 234 Mbps |
+
+- **Both lines 326 Mbps, Ethernet 231 Mbps: +41 %.** Against the periods before and after separately, +50 and +39 %. The best stretch was +57 %, and Steam's highest one-minute value was 460 Mbps.
+- **This was not a controlled test.** The iPhone was connected by USB first and by its Wi-Fi hotspot later, a VPN was tried briefly at the start of the last period, and the end time of the download is read from Steam's one-minute values. Which lines were in use comes from the maintainer's session and LinkShift's data counts, not from a log per second.
+- The planned A/B test of the day before (+30 %, below) is the more careful comparison. The iPhone was slower then, about 102 Mbps.
+
 ### App balancing proxy
 
 Only processes running as the same Windows user may use the proxy: the engine identifies the owning process of each loopback connection and refuses other accounts and unidentified peers. The PAC file itself can be read by anyone, so the Windows proxy service can fetch it. Handshakes must finish within 30 s, idle tunnels close after 10 minutes, and at most 1024 connections are open at once. Plain-HTTP requests are rewritten with `Host` taken from the target, hop-by-hop headers are removed, and requests with ambiguous body framing are refused.
@@ -163,7 +179,7 @@ A restore never overwrites settings you changed in the meantime.
 | Firefox | SOCKS5 or HTTP proxy in its own settings | Expected to work through the proxy (standard SOCKS5/HTTP). | Untested. A single file download is one connection, so no gain is expected for it. |
 | Chrome / Edge | System proxy or `--proxy-server=socks5://127.0.0.1:47080` | Expected to work with the flag. The system proxy is not set automatically because that is system-wide. | Untested |
 | qBittorrent | SOCKS5 proxy for peer connections. TCP only; uTP and DHT over UDP are not proxied. | **Respects interface bindings.** If qBittorrent is bound to a network interface in its own settings (for example a VPN adapter), the proxy refuses to reroute it, so the binding keeps working. Without a binding it can use the proxy. On the development PC it was bound, so it is untested here. | Untested |
-| Steam | Opt-in Windows routing (host-scoped PAC) plus the balancing proxy | **Works.** Steam honours the PAC, and its CDN connections were identified as Steam and spread over both lines. Restart Steam after turning routing on. | **Yes, measured.** Matched A/B on one live Steam download (2026-12-21): **+30 %**, 225.7 → 294.2 Mbps of Steam traffic (details below). |
+| Steam | Opt-in Windows routing (host-scoped PAC) plus the balancing proxy | **Works.** Steam honours the PAC, and its CDN connections were identified as Steam and spread over both lines. Restart Steam after turning routing on. | **Yes, measured.** Matched A/B on one live Steam download (2026-12-21): **+30 %**, 225.7 → 294.2 Mbps of Steam traffic. Everyday use a day later: **+41 %** (details below). |
 | Epic Games Launcher | Windows routing does **not** reach it | **Not supported.** Epic downloads through its built-in libcurl, which ignores the Windows proxy. Its log says `bUseHttpProxy = false - Libcurl will NOT use HTTP proxy`. In a live test (2026-12-21), a running Epic download sent 0 of 92 seconds through the proxy, with no iPhone traffic. | None |
 | Tailscale, Hyper-V, WSL, VPN tunnels (WireGuard, OpenVPN, TAP) | Not lines. Left untouched. | Excluded from discovery. CGNAT and LAN destinations stay on Windows routing. Verified on this PC. | n/a |
 
