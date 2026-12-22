@@ -18,7 +18,7 @@ Combine two internet connections on Windows, for example Ethernet plus a phone o
 |---|---|
 | **Direct downloads.** Paste an HTTP(S) link; one file is split across both lines and verified. | 3.4 GB Ubuntu ISO: **343.8 Mbps** on both lines vs 197.9 Mbps on Ethernet alone (**+74 %**), checksums verified |
 | **Steam** (opt-in). Steam's download servers are routed through LinkShift, so new Steam connections are spread over both lines. | Same Steam download: **294.2 Mbps** vs 225.7 Mbps on Ethernet alone (**+30 %**) |
-| **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | 3.4 GB file, one run each: *Ethernet only* 146 s and no phone data, *Fastest* 77 s and 1.6 GB, *Finish within 97 s* 92 s and 0.9 GB. Phone data was first underestimated and is now shown as a range, see [measurements](docs/backend.md#live-test-of-goals-and-backup-line-2026-12-22) |
+| **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | 3.4 GB file, two runs at different phone speeds: *Ethernet only* 146 and 119 s with no phone data, *Fastest* 77 and 94 s with 1.6 and 1.2 GB, *Finish within* on time both times with 0.9 and 0.6 GB. Phone data was first underestimated and is now shown as a range, see [measurements](docs/backend.md#live-test-of-goals-and-backup-line-2026-12-22) |
 | **Backup line.** Keep the phone for when Ethernet stops working. | No phone data while Ethernet worked; took over when Ethernet was turned off in LinkShift. Not yet tested by pulling the cable |
 | **Receipts and phone data.** What each download used and saved, and where this month's phone data went. | Receipts count downloaded data only; the phone's interface counted about 7 % more |
 | **Data budgets.** A daily or monthly limit per line, so a phone plan is not used up. | Stops using the line within about 2 MB of a 20 MB budget |
@@ -39,7 +39,7 @@ Not every app or download can use two lines, and higher speeds are not guarantee
 
 General limits:
 - One TCP connection always uses one line.
-- No combining while a VPN owns the route: LinkShift leaves that traffic to the VPN. This is by design and not yet tested with a live VPN.
+- **No combining while a VPN is on.** LinkShift leaves that traffic to the VPN, on one line. This is by design, so that nothing leaks around the VPN. A first test with a VPN on showed the same: nothing was combined.
 - IPv6 binding is implemented but untested.
 - Windows x64 only.
 

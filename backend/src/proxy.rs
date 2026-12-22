@@ -228,6 +228,40 @@ impl Drop for Proxy {
     }
 }
 
+/// The path a program was started from. An updater that replaces a running
+/// program renames it first, and Windows then reports the new name: Steam runs
+/// on as `steam.exe.old` until it restarts.
+fn original_exe(path: &str) -> &str {
+    let lower = path.to_ascii_lowercase();
+    [".old", ".bak"]
+        .iter()
+        .find(|s| lower.ends_with(&format!(".exe{s}")))
+        .map_or(path, |s| &path[..path.len() - s.len()])
+}
+
+/// Name and route of the calling program. No route: it is bound to an
+/// interface in its own settings and must not be rerouted.
+fn identify(rules: &[Rule], pinned: &[String], exe: Option<&str>) -> (String, Option<Route>) {
+    let original = exe.map(original_exe);
+    let file = original
+        .and_then(|e| e.rsplit(['\\', '/']).next())
+        .unwrap_or("");
+    // A rule for exactly the reported name goes first.
+    let rule = match_rule(rules, exe).or_else(|| match_rule(rules, original));
+    let (app, route) = match rule {
+        Some(r) => (r.name.clone(), r.route),
+        None if file.is_empty() => ("Unidentified app".into(), Route::Automatic),
+        None => (
+            file.trim_end_matches(".exe")
+                .trim_end_matches(".EXE")
+                .to_string(),
+            Route::Automatic,
+        ),
+    };
+    let bound = pinned.contains(&file.to_ascii_lowercase());
+    (app, (!bound).then_some(route))
+}
+
 /// Matches a rule by absolute path, or by executable file name.
 pub fn match_rule<'a>(rules: &'a [Rule], exe: Option<&str>) -> Option<&'a Rule> {
     let exe = exe?;
@@ -302,10 +336,10 @@ pub fn decide_with(view: &View, route: Route, dest: IpAddr, best: Option<u32>) -
     }
 }
 
-/// Counts a tunnel on its line, and holds the line's "leave the backup" token
-/// from the moment the line was chosen, so a connection that is still being
-/// set up cannot miss it.
-struct TunnelGuard(Option<NetPath>, CancellationToken);
+/// Counts a tunnel on its line, and holds the line's tokens from the moment the
+/// line was chosen, so a connection that is still being set up cannot miss
+/// them: "leave the backup line" and "close every tunnel".
+struct TunnelGuard(Option<NetPath>, CancellationToken, CancellationToken);
 impl Drop for TunnelGuard {
     fn drop(&mut self) {
         if let Some(p) = &self.0 {
@@ -385,8 +419,11 @@ async fn connect_inner(
         if path.bound() {
             path.rt.tunnels.fetch_add(1, Relaxed);
         }
-        let guard = TunnelGuard(path.bound().then(|| path.clone()), auto);
+        let cut = path.rt.cut_token();
+        let guard = TunnelGuard(path.bound().then(|| path.clone()), auto, cut);
         match net::tcp_connect(&path, addr, Duration::from_secs(10)).await {
+            // The line became something else, or was cut, in the meantime.
+            Ok(_) if guard.2.is_cancelled() || path.stale() => last = 2,
             Ok(s) => return Ok((s, guard)),
             Err(e) => {
                 last = match e.kind() {
@@ -418,33 +455,11 @@ async fn handle(
         })
         .await
         .unwrap_or((None, false));
-    let (app, route) = {
-        let rules = ctx.rules.read().unwrap();
-        match match_rule(&rules, exe.as_deref()) {
-            Some(r) => (r.name.clone(), r.route),
-            None => (
-                exe.as_deref()
-                    .and_then(|e| e.rsplit(['\\', '/']).next())
-                    .map(|f| {
-                        f.trim_end_matches(".exe")
-                            .trim_end_matches(".EXE")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| "Unidentified app".into()),
-                Route::Automatic,
-            ),
-        }
-    };
-    let file = exe
-        .as_deref()
-        .and_then(|e| e.rsplit(['\\', '/']).next())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let route = if ctx.pinned.read().unwrap().contains(&file) {
-        None
-    } else {
-        Some(route)
-    };
+    let (app, route) = identify(
+        &ctx.rules.read().unwrap(),
+        &ctx.pinned.read().unwrap(),
+        exe.as_deref(),
+    );
     let key = app.to_lowercase();
     let handshake = async {
         let mut first = [0u8; 1];
@@ -465,12 +480,11 @@ async fn handle(
         a.active += 1;
     }
     let epoch = ctx.bound.lock().unwrap().clone();
-    let res = if let Some(line) = guard.0.as_ref() {
+    let res = if guard.0.is_some() {
         // Closes when boost ends or when this line is cut (budget reached).
-        let cut = line.rt.cut_token();
         // Tunnels that only landed on a backup line also close when a normal
         // line works again.
-        let auto = &guard.1;
+        let (auto, cut) = (&guard.1, &guard.2);
         tokio::select! {
             r = splice(&ctx, &key, client, upstream, &guard.0, prefix) => r,
             _ = epoch.cancelled() => Ok(()),
@@ -836,6 +850,82 @@ async fn splice(
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_that_becomes_a_phone_loses_its_tunnels() {
+        let to = echo().await;
+        let view = Arc::new(RwLock::new(View {
+            active: true,
+            lines: vec![],
+        }));
+        let ctx = ProxyCtx::new(view, Arc::new(RwLock::new(vec![])));
+        let p = Proxy::start(ctx.clone(), 0).await.unwrap();
+        let wifi = NetPath {
+            key: "wifi".into(),
+            role: Some(Role::Wired),
+            local: Some("127.0.0.2".parse().unwrap()),
+            if_index: None,
+            wifi: false,
+            epoch: 0,
+            rt: Arc::default(),
+        };
+        *ctx.force_line.write().unwrap() = Some(wifi.clone());
+        let mut s = tunnel(p.port, to).await;
+        assert!(roundtrip(&mut s).await);
+        wifi.rt.turn();
+        let mut b = [0u8; 8];
+        let closed = tokio::time::timeout(Duration::from_secs(3), s.read(&mut b)).await;
+        assert!(matches!(closed, Ok(Ok(0)) | Ok(Err(_))));
+        // A path from before the change is refused, with a fresh token or not.
+        let dest = Dest::Ip(to.ip());
+        let r = connect_inner(&ctx, Some(Route::Automatic), dest, to.port()).await;
+        assert!(r.is_err());
+        assert_eq!(wifi.rt.tunnels.load(Relaxed), 0);
+        // Described again, it works.
+        *ctx.force_line.write().unwrap() = Some(NetPath {
+            epoch: wifi.rt.epoch(),
+            ..wifi
+        });
+        assert!(roundtrip(&mut tunnel(p.port, to).await).await);
+        p.stop();
+    }
+
+    #[test]
+    fn a_program_renamed_by_its_update_keeps_its_rule() {
+        let mut rules = crate::protocol::default_rules();
+        rules[0].route = Route::EthernetOnly;
+        let pinned = ["qbittorrent.exe".to_string()];
+        let who = |exe: &str| identify(&rules, &pinned, Some(exe));
+        let steam = ("Steam".to_string(), Some(Route::EthernetOnly));
+        for exe in [
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            r"C:\Program Files (x86)\Steam\steam.exe.old",
+            r"C:\Program Files (x86)\Steam\STEAM.EXE.OLD",
+        ] {
+            assert_eq!(who(exe), steam, "{exe}");
+        }
+        // The VPN binding in qBittorrent's own settings is still respected.
+        assert_eq!(who(r"C:\x\qbittorrent.exe.old").1, None);
+        assert_eq!(who(r"C:\x\other.exe.bak").0, "other");
+        // Rules with a full path match too.
+        let full = [Rule {
+            name: "Mine".into(),
+            path: r"D:\Apps\game.exe".into(),
+            route: Route::MobileOnly,
+        }];
+        let r = identify(&full, &[], Some(r"d:\apps\game.exe.old"));
+        assert_eq!(r, ("Mine".to_string(), Some(Route::MobileOnly)));
+        // A different program that only looks similar keeps its own rule.
+        for same in [
+            r"C:\a.exe.old\tool.exe",
+            r"C:\x\my.executor.exe",
+            r"C:\x\steam.exe.helper.exe",
+        ] {
+            assert_eq!(original_exe(same), same);
+        }
+        assert_eq!(who(r"C:\x\steam.exe.helper.exe").0, "steam.exe.helper");
+        assert_eq!(identify(&rules, &pinned, None).0, "Unidentified app");
+    }
+
     #[test]
     fn rule_matching() {
         let rules = crate::protocol::default_rules();
@@ -1010,6 +1100,8 @@ mod tests {
             role: Some(Role::Wired),
             local: Some(ip.parse().unwrap()),
             if_index: None,
+            wifi: false,
+            epoch: 0,
             rt: Arc::default(),
         };
         let (a, b) = (mk("127.0.0.2"), mk("127.0.0.3"));
@@ -1044,6 +1136,8 @@ mod tests {
             role: Some(Role::Mobile),
             local: Some("127.0.0.2".parse().unwrap()),
             if_index: None,
+            wifi: false,
+            epoch: 0,
             rt: Arc::default(),
         };
         *ctx.force_line.write().unwrap() = Some(phone.clone());
@@ -1086,6 +1180,8 @@ mod tests {
             role: Some(Role::Mobile),
             local: Some("127.0.0.2".parse().unwrap()),
             if_index: None,
+            wifi: false,
+            epoch: 0,
             rt: Arc::default(),
         };
         *ctx.force_line.write().unwrap() = Some(line.clone());
@@ -1124,6 +1220,8 @@ mod tests {
             if_index: idx,
             v4: Some(std::net::Ipv4Addr::new(10, 0, 0, idx as u8)),
             v6: None,
+            wifi: false,
+            epoch: 0,
             rt: Arc::default(),
             capacity: 100.0,
             rate: 0.0,

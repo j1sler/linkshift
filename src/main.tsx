@@ -991,6 +991,19 @@ function AdapterPanel({
           </button>
         </Row>
       </form>
+      {a.phone !== undefined && (
+        <Row
+          title="This is a phone"
+          sub="Counts this Wi-Fi as phone data. iPhone hotspots are recognised automatically."
+        >
+          <Toggle
+            label={a.name + " is a phone"}
+            on={a.phone}
+            disabled={!d.caps.includes("adapters")}
+            change={(phone) => send({ op: "setAdapter", id: a.id, phone })}
+          />
+        </Row>
+      )}
       {a.backup !== undefined && (
         <Row
           title="Backup only"

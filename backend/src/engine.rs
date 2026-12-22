@@ -44,6 +44,41 @@ fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Traffic, download and test bytes of each line that were already looked at.
+/// Last: whether it was a phone then.
+type Booked = HashMap<String, (u64, u64, u64, bool)>;
+
+/// Payload of phone lines since the last call. Other lines are only marked as
+/// seen: a Wi-Fi line may become a phone, and its past must not count then.
+fn new_payload(lines: &[Line], booked: &mut Booked) -> (u64, u64) {
+    let mut sum = (0, 0);
+    for l in lines {
+        let b = booked.entry(l.id.clone()).or_default();
+        let (d, t) = (l.rt.downloads.load(Relaxed), l.rt.tests.load(Relaxed));
+        if l.role == Role::Mobile {
+            sum.0 += d.saturating_sub(b.1);
+            sum.1 += t.saturating_sub(b.2);
+        }
+        (b.1, b.2) = (d, t);
+    }
+    sum
+}
+
+/// The same for everything the interfaces of phone lines carried. If a line
+/// changed in between, the second cannot be split and counts as phone data.
+fn new_traffic(lines: &[Line], booked: &mut Booked) -> u64 {
+    let mut sum = 0;
+    for l in lines {
+        let b = booked.entry(l.id.clone()).or_default();
+        let phone = l.role == Role::Mobile;
+        if phone || b.3 {
+            sum += l.traffic.saturating_sub(b.0);
+        }
+        (b.0, b.3) = (l.traffic, phone);
+    }
+    sum
+}
+
 /// Latest ping per line: source address, reply time and when it finished.
 type Pings = Arc<Mutex<HashMap<String, (Ipv4Addr, Option<f64>, Instant)>>>;
 type TestTask = JoinHandle<Result<speedtest::Speeds, String>>;
@@ -58,6 +93,8 @@ pub struct Engine {
     history: VecDeque<Point>,
     test: Option<Test>,
     test_task: Option<(TestTask, Option<String>, Option<String>, Option<Test>)>,
+    /// `LineRt::epoch` of every line when the speed test began.
+    test_epochs: HashMap<String, u64>,
     test_note: Option<(String, Instant)>,
     view: Arc<RwLock<View>>,
     rules: Arc<RwLock<Vec<Rule>>>,
@@ -77,8 +114,7 @@ pub struct Engine {
     over_budget: std::collections::HashSet<String>,
     /// Backup lines on standby, since when, and whether tunnels were closed.
     standby: HashMap<String, (Instant, bool)>,
-    /// Per line: traffic, download and test bytes already in the ledger.
-    booked: HashMap<String, (u64, u64, u64)>,
+    booked: Booked,
     unsaved_mobile: u64,
     /// Request number and answer. Only the latest request may publish.
     preview: Arc<Mutex<(u64, Option<Preview>)>>,
@@ -189,6 +225,7 @@ impl Engine {
             history: VecDeque::with_capacity(MAX_HISTORY),
             test: None,
             test_task: None,
+            test_epochs: HashMap::new(),
             test_note: None,
             view,
             rules,
@@ -256,14 +293,12 @@ impl Engine {
 
     /// Mobile payload since the last call: downloads, tests and proxied apps.
     fn mobile_payload(&mut self) -> Day {
-        let mut day = Day::default();
-        for l in self.lines.list.iter().filter(|l| l.role == Role::Mobile) {
-            let b = self.booked.entry(l.id.clone()).or_default();
-            let (d, t) = (l.rt.downloads.load(Relaxed), l.rt.tests.load(Relaxed));
-            day.downloads += d.saturating_sub(b.1);
-            day.tests += t.saturating_sub(b.2);
-            (b.1, b.2) = (d, t);
-        }
+        let (downloads, tests) = new_payload(&self.lines.list, &mut self.booked);
+        let mut day = Day {
+            downloads,
+            tests,
+            ..Day::default()
+        };
         for (name, n) in self.proxy_ctx.take_mobile() {
             *day.apps.entry(name).or_default() += n;
         }
@@ -273,13 +308,18 @@ impl Engine {
     /// Adds that payload and the interface traffic since the last sample to
     /// the ledger. Both belong to the day on which the sample ends.
     fn book_mobile(&mut self, mut day: Day) {
-        for l in self.lines.list.iter().filter(|l| l.role == Role::Mobile) {
-            let b = self.booked.entry(l.id.clone()).or_default();
-            day.total += l.traffic.saturating_sub(b.0);
-            b.0 = l.traffic;
-        }
+        day.total = new_traffic(&self.lines.list, &mut self.booked);
         self.unsaved_mobile += day.total;
         self.store.data.ledger.add(win::local_date(), &day);
+    }
+
+    /// Books what was used since the last sample, outside of the usual second.
+    fn account(&mut self) {
+        let payload = self.mobile_payload();
+        if let Ok(raws) = win::scan() {
+            self.lines.refresh(&raws);
+        }
+        self.book_mobile(payload);
     }
 
     /// One-second sampling: adapters, rates, latency, history, jobs.
@@ -405,6 +445,9 @@ impl Engine {
                     } else {
                         continue;
                     };
+                    if self.test_epochs.get(&l.id) != Some(&l.rt.epoch()) {
+                        continue; // another network or role by now
+                    }
                     l.tested = measured;
                     // A limited line shows its limit, not what it can do.
                     if measured > 0.0 && l.limit == 0.0 {
@@ -624,13 +667,20 @@ impl Engine {
                 budget,
                 period,
                 backup,
+                phone,
             } => {
+                if phone.is_some() {
+                    self.account(); // what came before belongs to the old role
+                }
                 let l = self
                     .lines
                     .list
                     .iter_mut()
                     .find(|l| l.id == id)
                     .ok_or("Adapter unavailable")?;
+                if let Some(p) = phone {
+                    l.set_phone(p);
+                }
                 if let Some(e) = enabled {
                     l.enabled = e;
                 }
@@ -788,6 +838,12 @@ impl Engine {
                     r
                 });
                 self.test_task = Some((task, wired_id, mobile_id, previous));
+                self.test_epochs = self
+                    .lines
+                    .list
+                    .iter()
+                    .map(|l| (l.id.clone(), l.rt.epoch()))
+                    .collect();
             }
             Command::Simulate => return Err("Simulation is only available in demo mode".into()),
             Command::SetSystemProxy { enabled } => {
@@ -873,12 +929,7 @@ impl Engine {
             t.abort();
         }
         self.mgr.shutdown().await;
-        // Book what was used since the last sample.
-        let payload = self.mobile_payload();
-        if let Ok(raws) = win::scan() {
-            self.lines.refresh(&raws);
-        }
-        self.book_mobile(payload);
+        self.account();
         if !self.locked {
             self.save();
             self.store.data.clean = true;
@@ -973,4 +1024,31 @@ pub async fn serve(mut input: UnboundedReceiver<String>, out: std::sync::mpsc::S
         }
     }
     e.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_traffic_from_before_it_was_a_phone_is_not_phone_data() {
+        let mut known = std::collections::BTreeMap::new();
+        let wifi = r#"{"name":"WiFi","device":"Stick","role":"wired","wifi":true}"#;
+        known.insert("w".to_string(), serde_json::from_str(wifi).unwrap());
+        let mut lines = Lines::from_known(&known);
+        let mut booked = Booked::new();
+        let mut used = |lines: &mut Lines, n: u64| {
+            let l = &mut lines.list[0];
+            l.traffic += n;
+            l.rt.downloads.fetch_add(n, Relaxed);
+            let (d, _) = new_payload(&lines.list, &mut booked);
+            (d, new_traffic(&lines.list, &mut booked))
+        };
+        assert_eq!(used(&mut lines, 5_000), (0, 0));
+        lines.list[0].set_phone(true);
+        assert_eq!(used(&mut lines, 70), (70, 70), "only what is new");
+        lines.list[0].set_phone(false);
+        assert_eq!(used(&mut lines, 5), (0, 5), "the second of the change");
+        assert_eq!(used(&mut lines, 900), (0, 0));
+    }
 }

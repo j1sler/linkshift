@@ -229,3 +229,23 @@ Still not run: torrent, browsers through the proxy, IPv6.
   - The live script was checked offline after these changes; its full run was before them.
 - **Not tested:** pulling the cable, internet loss behind the router, Android, Wi-Fi, IPv6, VPN.
 - **Next:** rebuild and start the packaged app, then the release checklist in AGENTS.md before publishing 0.2.0.
+
+### Second live test with the new estimates (2026-12-22, evening)
+
+- **Status:** Done. Pushed.
+- **Evidence:** commit `0d4e773`, `node tests/live/goals.cjs --yes`, exit code 0. Ethernet only 118.8 s, 0 GB phone; Fastest 93.8 s, 1.24 GB (range shown 0.96 to 2.30); Finish within 104 s: 99.1 s, 0.56 GB (shown 0.81 to 0.90, so less than announced). All backup line checks ok. 2.25 GB phone data in total. Proxy settings unchanged.
+- **Change:** both runs in README, docs/backend.md, CHANGELOG and the release text, instead of only the faster first one.
+- **Next:** owner's OK to push, then rebuild and start the package and go through the release checklist in AGENTS.md.
+
+### iPhone over Wi-Fi hotspot (2026-12-22, evening)
+
+- **Status:** Done, pushed to `main` with the owner's OK.
+- **Change:** results in docs/backend.md. iPhone hotspots are now recognised as a phone by their gateway, and Wi-Fi lines have a "This is a phone" switch. Learned speeds are dropped when the Wi-Fi changes network. `tests/live/goals.cjs` works with a hotspot too.
+- **Evidence:** 3.4 GB ISO, checksums ok, one run each: Ethernet only 117.1 s (0 GB hotspot), both lines 73.2 s, 372 Mbps on average, 1.32 GB over the hotspot interface. Two runs were stopped by the owner before finishing.
+- **Problem found and fixed:** in that run the hotspot's data was not recognised as phone data. Now it is, also confirmed by the owner's own Steam download in the app: the ledger matched the two phone interfaces (6.35 GB, 6.11 GB of it named as Steam).
+- **App rules:** Steam ran as `steam.exe.old` after an update and lost its rule. Fixed, also for qBittorrent's VPN binding. *Ethernet only* rules now refuse Wi-Fi that may be a hotspot.
+- **Review (GPT 6.2 Sol, read-only, four passes):** 8 findings (2 high), then one high in a fix, then one high in the new design (`compare` could hang over Wi-Fi). All fixed; the last pass found no critical or high defects. Role, Wi-Fi flag and epoch of a line are now one snapshot in `NetPath`.
+- **Evidence:** 101 Rust tests, 18 JS tests, both UI checks.
+- **VPN:** the owner tested with a VPN on: nothing is combined. That is by design.
+- **Not tested:** this final version with real phone data, Android, `compare` over a real hotspot, the 45 s no-line timeout.
+- **Next:** release checklist in AGENTS.md. Idea: opt-in use of the lines around a VPN for chosen downloads, needs the owner's decision.

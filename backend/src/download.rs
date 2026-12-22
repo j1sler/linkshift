@@ -50,7 +50,7 @@ pub trait Router: Send + Sync {
     /// and never a fallback to letting Windows choose.
     fn wired(&self, dest: IpAddr) -> Result<Vec<NetPath>, String> {
         let mut p = self.paths(dest)?;
-        p.retain(|p| p.role == Some(Role::Wired) && !p.rt.wifi.load(Relaxed));
+        p.retain(|p| p.role == Some(Role::Wired) && !p.wifi);
         if p.is_empty() {
             return Err("No usable wired line".into());
         }
@@ -260,7 +260,7 @@ impl JobCell {
     }
     /// Counts payload received for this job on one path.
     fn used(&self, p: &NetPath, n: usize) {
-        if p.role.is_none() || p.rt.wifi.load(Relaxed) {
+        if p.role.is_none() || p.wifi {
             self.unsure.store(true, Relaxed);
         }
         let n = n as u64;
@@ -873,7 +873,8 @@ fn family_paths(paths: Vec<NetPath>, addr: &SocketAddr) -> Vec<NetPath> {
 }
 
 fn path_id(p: &NetPath) -> String {
-    format!("{}@{:?}", p.key, p.local)
+    // With the epoch: a line that turns out to be a phone starts over as one.
+    format!("{}@{:?}@{}", p.key, p.local, p.epoch)
 }
 
 /// Lines a download may use for its goal, the one to start on first.
@@ -1337,7 +1338,8 @@ impl PathRt {
     fn learn(&self, alone: bool) {
         let (secs, bytes) = (self.born.elapsed().as_secs_f64(), self.bytes.load(Relaxed));
         if secs >= 5.0 && bytes >= 8 << 20 {
-            self.path.rt.observe(
+            self.path.rt.observe_since(
+                self.path.epoch,
                 bytes as f64 * 8.0 / 1e6 / secs,
                 secs,
                 alone,
@@ -1458,6 +1460,8 @@ async fn coordinate(
         }
         // Reconcile with the lines currently allowed (boost, adapter toggles, hot-plug).
         let mut desired = goal_paths(&*mgr.ctx.router, goal, &s.addr).unwrap_or_default();
+        // An outdated description of a line does not count as having one.
+        desired.retain(|p| !p.stale());
         if let Some(d) = deadline {
             let left = (d as f64 - now_ms() as f64) / 1000.0;
             let remaining = s.total.saturating_sub(s.cell.done.load(Relaxed));
@@ -1704,7 +1708,7 @@ async fn verify_path(s: &Session, p: &PathRt) -> Result<(), RangeErr> {
 async fn worker(s: Arc<Session>, p: Arc<PathRt>, mut conn: Option<Conn>) -> PathEnd {
     let mut failures = 0u32;
     loop {
-        if p.token.is_cancelled() || p.path.rt.capped() {
+        if p.token.is_cancelled() || p.path.rt.capped() || p.path.stale() {
             return PathEnd::Stopped;
         }
         let want = chunk_for(&p, p.workers.load(Relaxed));
@@ -1871,7 +1875,7 @@ async fn fetch(
             break;
         }
         let n = (d.len() as u64).min(limit - pos) as usize;
-        if p.path.rt.capped() {
+        if p.path.rt.capped() || p.path.stale() {
             s.cell.used(&p.path, d.len());
             // Data cap reached: hand the rest of this range to another line.
             *conn = None;
@@ -2006,6 +2010,11 @@ async fn single(
             }
         };
         let Some(d) = d else { break };
+        if path.stale() {
+            cell.used(&path, d.len());
+            // It became a phone or moved to another network: choose again.
+            return Err(Fail::Net("The line changed. Starting over.".into()));
+        }
         if path.rt.capped() {
             return Err(Fail::Fatal(
                 "The data limit for this line was reached".into(),

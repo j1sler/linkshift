@@ -51,8 +51,10 @@ const adapter = z.object({
   // Optional extension: two long transfers confirmed `speed`. Until then show a
   // range: a speed test ends before a phone reaches full speed.
   proven: z.boolean().optional(),
-  // Optional extensions. `wifi` lines are not used by goal "ethernet", because
-  // they may be a phone's hotspot. `online` is false when a connected line lost
+  // Optional extension, only on Wi-Fi lines: it counts as a phone.
+  phone: z.boolean().optional(),
+  // Optional extensions. `wifi`: not known to be a phone's hotspot, but could
+  // be, so goal "ethernet" does not use it. `online` is false when a connected line lost
   // its internet access. `preferred`: Windows sends internet traffic over it.
   wifi: z.boolean().optional(),
   online: z.boolean().optional(),
@@ -195,6 +197,8 @@ export const command = z.discriminatedUnion("op", [
     budget: amount.max(1e15).optional(),
     budgetPeriod: z.enum(["day", "month"]).optional(),
     backup: z.boolean().optional(),
+    // Only for Wi-Fi lines.
+    phone: z.boolean().optional(),
   }),
   z.object({
     op: z.literal("addDownload"),

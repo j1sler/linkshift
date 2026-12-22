@@ -78,9 +78,10 @@ pub struct LineRt {
     /// Parts of the engine's traffic, for the mobile data ledger.
     pub downloads: AtomicU64,
     pub tests: AtomicU64,
-    /// Wi-Fi may be a phone's hotspot, so it never counts as surely free of
-    /// mobile data.
-    pub wifi: AtomicBool,
+    epoch: AtomicU64,
+    /// Held while the epoch changes and while an old transfer reports, so that
+    /// it cannot write after the change.
+    turning: Mutex<()>,
     /// Measured speed in Mbps as f64 bits (0 = never measured).
     speed: AtomicU64,
     /// Best average of a long transfer without a limit (Mbps as f64 bits).
@@ -116,6 +117,36 @@ impl LineRt {
     }
     pub fn sustained(&self) -> f64 {
         f64::from_bits(self.sustained.load(Ordering::Relaxed))
+    }
+    /// Counts how often the line turned into something else (a phone, another
+    /// network). Whoever started before compares, so that old transfers do not
+    /// report under the new meaning.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+    /// The line means something else from now on: existing paths are stale and
+    /// its tunnels close. The epoch goes first, see `cut_token`.
+    pub fn turn(&self) {
+        {
+            let _guard = self.turning.lock().unwrap();
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        self.cut_tunnels();
+    }
+    /// The line leads somewhere else now.
+    pub fn turn_to_other_network(&self) {
+        self.turn();
+        self.speed.store(0, Ordering::Relaxed);
+        self.sustained.store(0, Ordering::Relaxed);
+        self.proven.store(false, Ordering::Relaxed);
+    }
+    /// `observe` for a transfer that began at `epoch`; ignored if the line has
+    /// changed since.
+    pub fn observe_since(&self, epoch: u64, mbps: f64, secs: f64, alone: bool, limited: bool) {
+        let _guard = self.turning.lock().unwrap();
+        if self.epoch() == epoch {
+            self.observe(mbps, secs, alone, limited);
+        }
     }
     /// Restores what an earlier engine learned.
     pub fn restore_proof(&self, sustained: f64, proven: bool) {
@@ -180,7 +211,8 @@ impl LineRt {
         let cap = self.cap.load(Ordering::Relaxed);
         cap > 0 && self.rx.load(Ordering::Relaxed) >= cap
     }
-    /// Token that fires when this line's tunnels must close.
+    /// Token that fires when this line's tunnels must close. Take it first and
+    /// check `NetPath::stale` after: then a change is seen either way.
     pub fn cut_token(&self) -> tokio_util::sync::CancellationToken {
         self.cut.lock().unwrap().clone()
     }
@@ -200,6 +232,11 @@ pub struct NetPath {
     pub role: Option<Role>,
     pub local: Option<IpAddr>,
     pub if_index: Option<u32>,
+    /// Wi-Fi that was not known to be a phone, but could be one.
+    pub wifi: bool,
+    /// `LineRt::epoch` when this path was described. Role, `wifi` and epoch
+    /// belong together: once the line's epoch differs, the path is stale.
+    pub epoch: u64,
     pub rt: Arc<LineRt>,
 }
 
@@ -210,8 +247,14 @@ impl NetPath {
             role: None,
             local: None,
             if_index: None,
+            wifi: false,
+            epoch: 0,
             rt: Arc::default(),
         }
+    }
+    /// The line has become something else since: a phone, or another network.
+    pub fn stale(&self) -> bool {
+        self.epoch != self.rt.epoch()
     }
     pub fn bound(&self) -> bool {
         self.local.is_some()

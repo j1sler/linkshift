@@ -440,6 +440,7 @@ impl Router for Fixed {
 fn fresh(p: &NetPath) -> NetPath {
     NetPath {
         rt: Arc::new(LineRt::default()),
+        epoch: 0, // belongs to the new counters
         ..p.clone()
     }
 }

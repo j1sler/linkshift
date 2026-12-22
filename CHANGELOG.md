@@ -6,10 +6,11 @@
 - **Download goals.** The Add dialog shows about how long a download takes and how much phone data it uses, for three choices:
   - *Fastest*: every line boost allows, as before
   - *Finish within…*: the phone helps only while Ethernet alone would miss the time
-  - *Ethernet only*: never uses the phone or Wi-Fi, and waits if Ethernet drops
+  - *Ethernet only*: never uses the phone or Wi-Fi, and waits if Ethernet drops. App rules set to *Ethernet only* now also refuse Wi-Fi, unlike in 0.1
 - **Backup only**, per line: the line is used only when no other line works, including when a cable is plugged in but its internet is gone.
 - **Receipts** on finished downloads: time, phone data, estimated time saved against Ethernet alone, and whether a checksum was verified.
 - **Phone data** on Statistics: today and this month, split into LinkShift downloads, speed tests, each app using the proxy, and everything else.
+- **Phones over Wi-Fi.** An iPhone's hotspot is recognised and treated like a phone on USB. For Android, turn on **This is a phone** for the Wi-Fi line under Connections.
 - **Check my lines** on Connections: says in plain words why combining does or does not work, for example when the phone is on the same Wi-Fi.
 
 **Changed**
@@ -20,6 +21,8 @@
 **Fixed**
 - **The speed test failed for everyone** with "could not download any data", most likely in 0.1.0 as well: Cloudflare's test server now refuses requests of 100 MB or more. LinkShift asks for less, and says so if a server refuses, also when only one line is refused.
 - The speed test could measure nothing on gigabit Ethernet, because its data limit was reached during the warm-up. The limit is now 1 GB per phase on Ethernet, and still 100 MB on a phone or Wi-Fi.
+
+- App rules stopped working for a program that was updated while it ran, until it was restarted. Steam then showed up as "steam.exe.old", and a rule such as *Ethernet only* was ignored. The same applied to qBittorrent's own VPN binding.
 
 **Fixed before release**
 
@@ -55,7 +58,7 @@ An external review (GPT 6.2 Sol, read-only, two passes) and our own tests found 
 - Goals apply to downloads added in LinkShift, not to Steam or other apps.
 - *Finish within* is a best effort, not a promise. If Ethernet slows to a crawl near the end, the last few pieces already assigned to it can still delay the finish.
 - With *Ethernet only*, Windows may still look up host names over the phone (a few bytes).
-- Goals, receipts and the backup line were measured once on one PC (docs/backend.md). In that test *Fastest* used 1.6 GB of phone data instead of the announced 0.75 GB, because the short speed test missed the phone's full speed. The Add dialog now shows a range until two longer downloads have confirmed the speed. It is a cautious estimate, not a limit: set a data budget if your plan is limited.
+- Goals, receipts and the backup line were measured twice on one PC (docs/backend.md). In the first test *Fastest* used 1.6 GB of phone data instead of the announced 0.75 GB, because the short speed test missed the phone's full speed. The Add dialog now shows a range until two longer downloads have confirmed the speed, and in the second test the real use was inside it. It is a cautious estimate, not a limit: set a data budget if your plan is limited.
 - Receipts count downloaded data only. The phone's interface counted about 7 % more in our test.
 
 ## 0.1.0: first prototype

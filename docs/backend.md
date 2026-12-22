@@ -58,6 +58,17 @@ If the backup line is the only one that can reach an address (for example over I
 
 A backup line gets new downloads and automatic app connections only when no other enabled line works. "Works" means connected, with an address, within its budget, and online. A line counts as offline after 15 s without a ping reply, but only if it answered before and receives under 5 Mbps, so networks that block pings are never misjudged. When a normal line has worked again for 10 s, automatic tunnels on the backup line close so apps reconnect. Apps pinned to that line by a rule keep using it. **System default** apps, proxied apps while boost is off, local addresses and all traffic outside LinkShift follow Windows and can still use it.
 
+### Phones over Wi-Fi (0.2)
+
+A phone's hotspot counts as a phone line, like USB: for receipts, the ledger, *Finish within*, *Ethernet only*, *5G only* rules and the speed test.
+
+- **iPhones are recognised** by their hotspot's gateway, 172.20.10.1. Another network that uses the same address would be taken for an iPhone.
+- **Android and other hotspots are not,** because they use ordinary private networks. Turn on **This is a phone** for the Wi-Fi line under Connections. "Yes" stays until it is turned off, also on other networks. "No" holds only for the current network, so it can't hide a phone later.
+- Wi-Fi that is not marked as a phone stays "possibly a hotspot": *Ethernet only* avoids it and its data is shown as unknown.
+- When the Wi-Fi changes network, the learned speed is forgotten. Networks are told apart by their gateway address, so two home networks with the same address look alike. A data budget belongs to the adapter and also counts data on other networks.
+
+If a Wi-Fi line becomes a phone, or stops being one, its app connections close and reconnect, and a running download starts over on that line. The second in which it happens counts as phone data. App rules set to *Ethernet only* refuse Wi-Fi that may be a hotspot.
+
 ### Phone data ledger (0.2)
 
 Totals come from the mobile interfaces' counters (received plus sent) while the engine runs. LinkShift downloads, speed tests and proxied apps are subtracted; the rest is "Other apps and overhead". Up to 40 days are kept in `state-2.json`: dates, byte counts and app names, no links, file names or addresses.
@@ -68,7 +79,7 @@ Runs only on request. Each usable line asks `https://one.one.one.one/cdn-cgi/tra
 
 ### Live test of goals and backup line (2026-12-22)
 
-One run per goal on the test PC (Ethernet plus an iPhone over USB) with the 3.4 GB Ubuntu ISO, using `node tests/live/goals.cjs --yes`. All checksums matched. Mobile speed changes by the minute, so this shows that the features work, not how much faster they are. The fair speed comparison is the `compare` run below.
+First run: one download per goal on the test PC (Ethernet plus an iPhone over USB) with the 3.4 GB Ubuntu ISO, using `node tests/live/goals.cjs --yes`. All checksums matched. Mobile speed changes by the minute, so this shows that the features work, not how much faster they are. The fair speed comparison is the `compare` run below.
 
 | Goal | Time estimated | Time to last byte | Phone data estimated | On the receipt | Counted by the interface |
 |---|---|---|---|---|---|
@@ -76,10 +87,24 @@ One run per goal on the test PC (Ethernet plus an iPhone over USB) with the 3.4 
 | Fastest | 103 s | 77 s | 0.75 GB | 1.62 GB | 1.74 GB |
 | Finish within 97 s | 89 s | 92 s, in time | 1.00 GB | 0.90 GB | 0.97 GB |
 
-- **The first estimates were off.** The speed test measured Ethernet at 240.5 and the phone at 64.7 Mbps. In the downloads, Ethernet averaged about 187 Mbps, while the phone needed about 15 s to reach 180–250 Mbps. *Fastest* therefore used more than twice the phone data it had announced. After that download the engine had learned the phone's real speed, and the next estimate was close. Since then the dialog shows a range until a speed is proven; with these speeds about 0.72 to 2.01 GB (the 0.75 GB above came from slightly different speeds at that moment). An automated test checks that the range covers what was really used. It was not tried in another live run.
+- **The first estimates were off.** The speed test measured Ethernet at 240.5 and the phone at 64.7 Mbps. In the downloads, Ethernet averaged about 187 Mbps, while the phone needed about 15 s to reach 180–250 Mbps. *Fastest* therefore used more than twice the phone data it had announced. After that download the engine had learned the phone's real speed, and the next estimate was close. Since then the dialog shows a range until a speed is proven; with these speeds about 0.72 to 2.01 GB (the 0.75 GB above came from slightly different speeds at that moment). An automated test checks that the range covers what was really used. The second run below used the new version.
 - **Receipts count downloaded data only.** The phone's interface counted about 7 % more. That includes protocol overhead and anything else that used the phone line during the test, and a carrier may count it too.
 - **Backup line** (Ethernet limited to 40 Mbps, phone to 24 Mbps): 0.0 MB over the phone in 6 s while Ethernet worked, all 24 MB in 8 s after Ethernet was turned off in LinkShift, and 0.0 MB again in 6 s after it was turned back on. Pulling the cable or losing the internet behind it was not tested.
 - **Total phone data:** 2.94 GB. The Windows proxy settings were unchanged.
+
+Second run, same evening, with the estimates as a range. The phone was slower this time (about 85 to 165 Mbps). All checksums matched and every backup line check passed.
+
+| Goal | Time estimated | Time to last byte | Phone data estimated | On the receipt | Counted by the interface |
+|---|---|---|---|---|---|
+| Ethernet only | 113 s | 119 s | 0 | 0 | 0.00 GB |
+| Fastest | 91 s | 94 s | 0.96 to 2.30 GB | 1.24 GB | 1.32 GB |
+| Finish within 104 s | 97 s | 99 s, in time | 0.81 to 0.90 GB | 0.56 GB | 0.60 GB |
+
+- **Fastest was inside its range.** Compared with *Ethernet only* it took 21 % less time in this run and 47 % less in the first, so the gain depends on the phone's speed at that moment.
+- **Finish within used less than estimated.** Ethernet kept its full speed while the phone helped, and the estimate assumes that both lines slow each other down by a tenth.
+- **Total phone data:** 2.25 GB.
+
+**The same iPhone as a Wi-Fi hotspot** (one run each, checksums ok): *Ethernet only* took 117.1 s with nothing over the hotspot, *Fastest* 73.2 s with 1.32 GB over it. At that time LinkShift did not know that this Wi-Fi was a phone, so the receipt could not name the data. That led to the recognition described under [Phones over Wi-Fi](#phones-over-wi-fi-02).
 
 ### App balancing proxy
 
@@ -89,7 +114,7 @@ Only processes running as the same Windows user may use the proxy: the engine id
 
 How each new connection is handled:
 
-1. The proxy identifies the calling process from the loopback TCP table (`GetExtendedTcpTable` and `QueryFullProcessImageNameW`, unprivileged) and applies that app's rule.
+1. The proxy identifies the calling process from the loopback TCP table (`GetExtendedTcpTable` and `QueryFullProcessImageNameW`, unprivileged) and applies that app's rule. A program that its updater renamed while it runs (`steam.exe.old`) keeps the rule of its original name.
 2. **Automatic** places the connection on the line with the lowest load: active tunnels ÷ spare capacity. Capacity is the higher of the recent peak and the last speed test.
 3. **Ethernet only** and **5G only** fail closed if their line is missing. The connection is refused, never moved to the other line.
 4. **System default**, LAN and Tailscale destinations, and destinations whose route belongs to a VPN all stay on Windows routing.

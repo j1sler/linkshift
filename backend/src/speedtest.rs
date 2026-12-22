@@ -67,7 +67,7 @@ pub async fn phase(
                 p.clone(),
                 target.clone(),
                 meter.clone(),
-                if p.role == Some(Role::Wired) && !p.rt.wifi.load(Relaxed) {
+                if p.role == Some(Role::Wired) && !p.wifi {
                     plan.cap * 10
                 } else {
                     plan.cap

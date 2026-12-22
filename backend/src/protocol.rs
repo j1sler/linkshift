@@ -58,7 +58,10 @@ pub struct Adapter {
     /// only a first impression and estimates should show a range.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proven: Option<bool>,
-    /// Optional extension: Wi-Fi, which "Ethernet only" does not use.
+    /// Optional extension, Wi-Fi lines only: it counts as a phone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<bool>,
+    /// Optional extension: Wi-Fi that is not known to be a phone, but could be.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wifi: Option<bool>,
     /// Optional extension: false when the line lost its internet access.
@@ -273,6 +276,7 @@ pub enum Command {
         budget: Option<u64>,
         period: Option<Period>,
         backup: Option<bool>,
+        phone: Option<bool>,
     },
     AddDownload {
         url: String,
@@ -438,6 +442,7 @@ pub fn parse_request(line: &str) -> Result<(String, Command), (Option<String>, S
                 budget,
                 period,
                 backup: opt_bool(&v, "backup").map_err(|e| fail(&e))?,
+                phone: opt_bool(&v, "phone").map_err(|e| fail(&e))?,
             }
         }
         "addDownload" => {
@@ -592,6 +597,7 @@ mod tests {
                 budget: Some(5_000_000_000),
                 period: Some(Period::Month),
                 backup: None,
+                phone: None,
             }
         );
         let add = |extra: &str| {

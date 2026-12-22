@@ -77,7 +77,8 @@ const fs = require("node:fs");
     await shot("Add");
     await click("Start download");
     await w.getByText(/large\.zip/).waitFor();
-    await w.getByText(/finish by \d/).waitFor();
+    // It shares the lines with two others, so after a second it is late.
+    await w.getByText(/(finish by|will miss) /).waitFor();
     await click("pause large.zip");
     await click("resume large.zip");
     await click("cancel large.zip");

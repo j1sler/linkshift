@@ -247,6 +247,8 @@ test(
       assert.equal(job.late, false);
       assert.equal(job.receipt.mobile, 0, "loopback uses no line");
       assert.equal(job.receipt.verified, false);
+      for (const a of s.adapters)
+        assert.ok(a.phone === undefined || typeof a.phone === "boolean");
       const line = s.adapters[0];
       if (line) {
         const on = await engine.send({

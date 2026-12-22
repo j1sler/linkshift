@@ -113,3 +113,17 @@ Everything below keeps those constraints. Each proposal claims only a benefit th
 - It gives outsiders a five-minute way to test the core claim on their own connection.
 
 **#2 should follow before recommending boost to anyone on a capped plan.**
+
+## Maintainer feature idea (2026-12-22)
+
+### Per-app connection preferences (proposed; not implemented)
+
+**Use case:** Download a game over the mobile/hotspot connection while playing an online game on the main Ethernet line, leaving the main connection free of LinkShift-managed download traffic.
+
+- On Applications, allow each eligible, supported application or supported download integration to select a specific connection, combined lines, or normal Windows routing. Show which traffic is actually covered and the effective connection in use.
+- Example: Steam download traffic → iPhone/mobile only; online game → normal Windows routing (Ethernet in the user's setup). Start with supported download traffic; do not promise control over arbitrary game processes, UDP, or unsupported launchers. Steam store, sign-in and unrelated traffic should remain unaffected.
+- Make strict selection the default for an explicitly pinned app: if that connection is lost or reaches its data budget, pause/block the managed traffic with a visible reason. Allow an explicit fallback preference only if the user chooses it. Do not silently congest the protected main connection.
+- Investigate reusing the existing application proxy, interface binding, and Steam download-host routing; verify the current pinning behavior and proxy-bypass limitations before selecting an implementation. Preserve existing VPN/interface bindings, no-admin/no-driver architecture, and opt-in proxy rollback. No broad system routing changes.
+- Acceptance: in a controlled lab, route a supported download only over mobile while an independent latency-sensitive workload uses Ethernet; verify per-interface counters, mobile budget, line failure/fallback behavior, normal routing restoration and unaffected unrelated traffic. Test with actual supported apps before making public compatibility claims.
+
+**Status:** Await maintainer approval after the current 0.2 live-validation/release work. Documentation only; no code or routing changes.

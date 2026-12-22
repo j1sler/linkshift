@@ -275,13 +275,13 @@ async fn preview_reports_the_size_without_downloading() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn preview_for_ethernet_only_never_asks_over_the_phone() {
     let f = Fixture::start(MB, Behavior::default()).await;
-    let p = lines(0.0, 0.0);
+    let mut p = lines(0.0, 0.0);
     let (mgr, router) = manager(&p[1..], vec![]);
     let e = mgr.preview(&f.url("/file.bin"), true).await.unwrap_err();
     assert!(e.contains("Ethernet"), "{e}");
     assert_eq!(f.requests.load(Relaxed), 0);
     // Wi-Fi may be a phone's hotspot.
-    p[0].rt.wifi.store(true, Relaxed);
+    p[0].wifi = true;
     *router.0.lock().unwrap() = vec![p[0].clone()];
     assert!(mgr.preview(&f.url("/file.bin"), true).await.is_err());
     assert_eq!(f.requests.load(Relaxed), 0);
@@ -370,12 +370,12 @@ async fn receipts_admit_what_they_cannot_know() {
         let id = mgr.add(&f.url("/a.bin"), dir.to_str().unwrap()).unwrap();
         (finished(&mgr, &id).await.receipt.unwrap(), mgr)
     };
-    let p = lines(0.0, 0.0);
+    let mut p = lines(0.0, 0.0);
     let (r, mgr) = run(vec![p[0].clone()], vec![]).await;
     assert!(!r.unsure);
     // Windows chose the route: a VPN or LAN path could still be the phone.
     assert!(run(vec![NetPath::system()], vec![]).await.0.unsure);
-    p[0].rt.wifi.store(true, Relaxed);
+    p[0].wifi = true;
     assert!(run(vec![p[0].clone()], vec![]).await.0.unsure);
     // A job finished by 0.1 has no counts, so it gets no receipt.
     let mut old = serde_json::to_value(mgr.records()).unwrap();
@@ -410,5 +410,82 @@ async fn a_stalled_single_connection_is_flagged_too() {
     let j = wait(&mgr, &id, 12, |j| j.late == Some(true)).await;
     assert_eq!(j.status, Status::Downloading);
     mgr.shutdown().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wifi_that_turns_out_to_be_a_phone_is_counted_as_one() {
+    let f = Fixture::start(
+        6 * MB,
+        Behavior {
+            no_ranges: true, // one connection, one line
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut p = lines(3.0, 3.0);
+    let (mgr, router) = manager(&p[..1], vec![]);
+    let dir = tmpdir("turn");
+    let id = mgr.add(&f.url("/file.bin"), dir.to_str().unwrap()).unwrap();
+    wait(&mgr, &id, 20, |j| j.done > MB as f64).await;
+    // The user marks this line as a phone.
+    p[0].rt.turn();
+    p[0].role = Some(lc::protocol::Role::Mobile);
+    p[0].epoch = p[0].rt.epoch();
+    *router.0.lock().unwrap() = vec![p[0].clone()];
+    let r = finished(&mgr, &id).await.receipt.unwrap();
+    assert!(r.mobile >= 6.0 * MB as f64, "{}", r.mobile);
+    assert!(r.wired > 0.0, "what came before stays as it was");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_download_drops_a_line_the_moment_it_changes() {
+    let f = Fixture::start(20 * MB, Behavior::default()).await;
+    let mut p = lines(3.0, 3.0);
+    p[1].role = Some(lc::protocol::Role::Wired);
+    p[1].wifi = true;
+    let (mgr, router) = manager(&p, vec![]);
+    let dir = tmpdir("split");
+    let id = mgr.add(&f.url("/file.bin"), dir.to_str().unwrap()).unwrap();
+    wait(&mgr, &id, 20, |_| phone(&p) > MB as u64).await;
+    // It is a phone, but the list of lines still shows the old description.
+    p[1].rt.turn();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let at_change = phone(&p);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(phone(&p) - at_change < 200_000, "not used while unclear");
+    // Now the new description is out.
+    p[1].role = Some(lc::protocol::Role::Mobile);
+    p[1].wifi = false;
+    p[1].epoch = p[1].rt.epoch();
+    *router.0.lock().unwrap() = p.clone();
+    let j = finished(&mgr, &id).await;
+    let r = j.receipt.unwrap();
+    assert!(r.mobile > MB as f64, "counted as a phone from here on");
+    assert!(r.unsure, "and what came before as unknown");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_only_line_changes_and_the_download_still_finishes() {
+    let f = Fixture::start(8 * MB, Behavior::default()).await;
+    let mut p = lines(3.0, 3.0);
+    let (mgr, router) = manager(&p[..1], vec![]);
+    let dir = tmpdir("only");
+    let id = mgr.add(&f.url("/file.bin"), dir.to_str().unwrap()).unwrap();
+    wait(&mgr, &id, 20, |j| j.done > 2.0 * MB as f64).await;
+    p[0].rt.turn();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    p[0].epoch = p[0].rt.epoch();
+    p[0].role = Some(lc::protocol::Role::Mobile);
+    *router.0.lock().unwrap() = vec![p[0].clone()];
+    let r = finished(&mgr, &id).await.receipt.unwrap();
+    assert_eq!(
+        sha(&std::fs::read(dir.join("file.bin")).unwrap()),
+        sha(&f.data(0))
+    );
+    let total = r.wired + r.mobile;
+    assert!(r.mobile > MB as f64 && total < 10.0 * MB as f64, "resumed");
     std::fs::remove_dir_all(dir).unwrap();
 }

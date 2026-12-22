@@ -131,8 +131,8 @@ async fn a_line_that_reaches_its_data_cap_early_is_not_counted_as_slow() {
     let (_, phone, _, note) = run(plan(500_000), p, |_| true).await.unwrap();
     assert!(phone > 20.0 && note.is_none(), "{phone} {note:?}");
     // Wi-Fi may be a phone's hotspot: it gets the small cap.
-    let p = lines();
-    p[0].rt.wifi.store(true, Relaxed);
+    let mut p = lines();
+    p[0].wifi = true;
     let _ = run(plan(1_000_000), p.clone(), |_| true).await;
     let used = p[0].rt.rx.load(Relaxed);
     assert!(used < 4 * 1_600_000, "{used}");

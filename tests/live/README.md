@@ -10,7 +10,7 @@ Run `npm.cmd run engine` first. You need Ethernet plus a connected phone line.
 
 | Test | Command | Needs you |
 |---|---|---|
-| Goals, receipts and backup line (uses about 3 GB of mobile data) | `npm.cmd run build`, then `node tests/live/goals.cjs --yes` | Wi-Fi off, one phone |
+| Goals, receipts and backup line (uses about 3 GB of mobile data) | `npm.cmd run build`, then `node tests/live/goals.cjs --yes` | One phone by USB, or an iPhone by hotspot, and no other Wi-Fi |
 | Browsers | `node tests/live/browser.cjs --browser edge` (or `chrome`) | No |
 | Steam A/B | `node tests/live/app-ab.cjs --app Steam --routing windows` | Restart Steam, start a download |
 | Other launchers: does it use the proxy? | `node tests/live/app-ab.cjs --discover` | Restart the launcher, start a download |

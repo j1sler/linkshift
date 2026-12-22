@@ -276,6 +276,8 @@ pub fn loop_paths() -> Vec<NetPath> {
             role: Some(Role::Wired),
             local: Some("127.0.0.1".parse().unwrap()),
             if_index: None,
+            wifi: false,
+            epoch: 0,
             rt: Arc::new(LineRt::default()),
         },
         NetPath {
@@ -283,6 +285,8 @@ pub fn loop_paths() -> Vec<NetPath> {
             role: Some(Role::Mobile),
             local: Some("127.0.0.2".parse().unwrap()),
             if_index: None,
+            wifi: false,
+            epoch: 0,
             rt: Arc::new(LineRt::default()),
         },
     ]

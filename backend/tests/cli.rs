@@ -171,7 +171,10 @@ async fn compare_runs_abccba_and_reports_without_leaking_details() {
         },
     )
     .await;
-    let paths = loop_paths();
+    let mut paths = loop_paths();
+    // Like Wi-Fi in a real scan: it has already met its network.
+    paths[1].rt.turn();
+    paths[1].epoch = paths[1].rt.epoch();
     let scratch = tmp("compare");
     let mut seen = vec![];
     let rows = compare_with(

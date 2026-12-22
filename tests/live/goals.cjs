@@ -5,9 +5,10 @@
 //   node tests/live/goals.cjs --yes [--url URL --sha256 HEX] [--max-mobile-gb 3.6]
 //
 // The engine state is isolated, files are deleted afterwards, and the phone
-// gets a data budget as a safety stop. Keep Wi-Fi off: a hotspot switched on
-// during the test can carry data for a second or two before the test stops. Prints Markdown without links,
-// addresses, paths or adapter names.
+// gets a data budget as a safety stop. The phone can be connected by USB, or an
+// iPhone by its Wi-Fi hotspot. Use no other Wi-Fi: a hotspot switched on during
+// the test can carry data for a second or two before the test stops. Prints
+// Markdown without links, addresses, paths or adapter names.
 const fs = require("node:fs");
 const os = require("node:os");
 const { join } = require("node:path");
@@ -60,13 +61,16 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
   // Safety stop for the whole run, on top of the engine's own budget: that one
   // starts again at a new month and covers only the phone it was set for.
   let approved;
+  const out = [];
   const guard = (s) => {
     for (const n of s.adapters.flatMap((a) => [a.name, a.device]))
       if (!/^(Ethernet|Wi-Fi)( \d+)?$/.test(n)) names.add(n); // Windows defaults
     const phones = s.adapters.filter((a) => a.role === "mobile");
     const up = s.adapters.filter((a) => a.connected);
-    // Wi-Fi may be another phone's hotspot, which no limit here would cover.
-    if (up.some((a) => a.wifi)) throw Error("Turn Wi-Fi off for this test");
+    // Other Wi-Fi may be a hotspot that was not recognised, which no limit
+    // here would cover. An iPhone's hotspot counts as the phone.
+    if (up.some((a) => a.wifi))
+      throw Error("Disconnect other Wi-Fi for this test");
     if (
       approved
         ? up.some((a) => !approved.includes(a.id))
@@ -95,9 +99,15 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
       await sleep(250);
     }
   };
+  // Received bytes on the phone's own interface: Windows' counter, not
+  // LinkShift's idea of what was phone data.
   const phoneTotal = async () => {
     await pause(2200); // two samples, so the counters are complete
-    return (await status()).ledger.day.total;
+    return (await status()).adapters.find((a) => a.id === approved[1]).bytes;
+  };
+  const check = (ok, text) => {
+    out.push(`- ${ok ? "ok" : "FAILED"}: ${text}`);
+    if (!ok) process.exitCode = 1;
   };
   const add = async (file, extra) => {
     const url = `${file.url}#sha256=${file.sha256}`;
@@ -108,7 +118,6 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
     for (const f of fs.readdirSync(dir))
       fs.rmSync(join(dir, f), { force: true });
   };
-  const out = [];
   try {
     await sleep(3000);
     let s = guard(await status());
@@ -158,6 +167,7 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
       "| Goal | Promised | Took (to last byte) | Receipt time | Phone promised | Phone on receipt | Phone interface | Saved | Checksum |",
       "|---|---|---|---|---|---|---|---|---|",
     );
+    const problems = [];
     for (const goal of ["ethernet", "fastest", "deadline"]) {
       s = await status();
       const guess = (g, w) => estimate(g, situation(s, g), size, w);
@@ -168,6 +178,7 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
       const est = guess(goal, within);
       if (typeof est === "string") throw Error(`${goal}: ${est}`);
       const before = await phoneTotal();
+      const booked = (await status()).ledger.day.downloads;
       log(
         goal,
         within ? `within ${within} s` : "",
@@ -207,6 +218,22 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
       out.push(
         `| ${name} | ${est.secs.toFixed(0)} s | ${((last - start) / 1000).toFixed(1)} s${note} | ${r.secs.toFixed(1)} s | ${gb(est.mobile)} to ${gb(est.mobileMax)} GB | ${gb(r.mobile)} GB | ${gb(used)} GB | ${r.saved ? r.saved.toFixed(0) + " s" : "-"} | ${r.verified ? "ok" : "NOT CHECKED"} |`,
       );
+      const inLedger = (await status()).ledger.day.downloads - booked;
+      const near = (a, b) => Math.abs(a - b) <= 0.02 * Math.max(a, b) + 1e6;
+      problems.push(
+        ...[
+          r.verified || "the checksum was not verified",
+          goal !== "ethernet" ||
+            (r.mobile === 0 && used < 5e6) ||
+            "the phone was used",
+          goal === "ethernet" ||
+            (r.mobile <= used + 1e6 && r.mobile > used * 0.85) ||
+            "the receipt does not fit the phone's interface",
+          near(inLedger, r.mobile) || "the ledger does not fit the receipt",
+        ]
+          .filter((p) => p !== true)
+          .map((p) => `${name}: ${p}`),
+      );
       if (everLate && !job.late)
         out.push(`(${name}: was shown as late for a while)`);
       log(out.at(-1));
@@ -215,6 +242,12 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
 
     // Backup line: slowed down, so there is time to watch. Turning Ethernet
     // off in LinkShift stands in for unplugging it.
+    out.push("");
+    check(
+      !problems.length,
+      problems.join("; ") || "checksums, receipts, ledger and interface agree",
+    );
+
     log("backup line");
     await e.send({ op: "setAdapter", id: phone.id, backup: true, limit: 24 });
     await e.send({ op: "setAdapter", id: wired.id, limit: 40 });
@@ -222,10 +255,6 @@ const log = (...a) => console.error(new Date().toLocaleTimeString(), ...a);
       const s = await status();
       const j = s.jobs.find((j) => j.id === id);
       return { done: j.done, status: j.status, down: s.ledger.day.downloads };
-    };
-    const check = (ok, text) => {
-      out.push(`- ${ok ? "ok" : "FAILED"}: ${text}`);
-      if (!ok) process.exitCode = 1;
     };
     const id = await add(SMALL, {});
     const mark = async (secs) => {

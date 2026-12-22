@@ -66,9 +66,18 @@ pub fn classify(a: &RawAdapter) -> Option<Role> {
     }
 }
 
+/// iPhones and iPads always hand out 172.20.10.0/28 from this gateway when they
+/// share their connection. Android uses changing private networks.
+fn is_iphone_hotspot(a: &RawAdapter) -> bool {
+    a.gateways.contains(&IpAddr::V4(IPHONE_GATEWAY))
+}
+const IPHONE_GATEWAY: Ipv4Addr = Ipv4Addr::new(172, 20, 10, 1);
+
+const WIFI: u32 = 71;
+
 fn display_name(a: &RawAdapter, role: Role) -> String {
     let d = a.description.to_lowercase();
-    if role == Role::Mobile && d.contains("apple") {
+    if role == Role::Mobile && (d.contains("apple") || is_iphone_hotspot(a)) {
         format!("iPhone ({})", a.alias)
     } else if role == Role::Mobile {
         format!("Phone ({})", a.alias)
@@ -98,6 +107,13 @@ pub struct Known {
     pub sustained: f64,
     #[serde(default)]
     pub proven: bool,
+    #[serde(default)]
+    pub wifi: bool,
+    /// See `Line::phone` and `Line::network`.
+    #[serde(default)]
+    pub phone: Option<bool>,
+    #[serde(default)]
+    pub network: String,
 }
 
 /// A line that used to answer pings counts as dead after this long without a
@@ -160,6 +176,14 @@ pub struct Line {
     pub budget: Budget,
     /// Use only when no other line works.
     pub backup: bool,
+    pub wifi: bool,
+    /// The user's answer to "is this Wi-Fi a phone's hotspot?". None: decide by
+    /// the network. Yes stays until it is switched off, because an Android
+    /// hotspot can look new every time. No is forgotten on another network, so
+    /// it can never hide a phone.
+    pub phone: Option<bool>,
+    /// Wi-Fi only: gateway of the last network, to notice a change.
+    pub network: String,
     /// Received plus sent interface bytes since the engine started.
     pub traffic: u64,
     /// Last ping reply since the line connected.
@@ -180,6 +204,58 @@ impl Line {
             && self.connected
             && (self.v4.is_some() || self.v6.is_some())
             && !self.budget.exceeded()
+    }
+
+    /// Whether this Wi-Fi counts as a phone. Tells apart what the user said
+    /// from what the network looks like.
+    fn wifi_role(&self, looks_like_phone: bool) -> Role {
+        if self.phone.unwrap_or(looks_like_phone) {
+            Role::Mobile
+        } else {
+            Role::Wired
+        }
+    }
+
+    fn set_role(&mut self, role: Role) {
+        if self.role != role {
+            self.role = role;
+            // Tunnels were placed and counted under the old role.
+            self.rt.turn();
+        }
+    }
+
+    /// Wi-Fi that is not known to be a phone, but could be a hotspot.
+    fn maybe_phone(&self) -> bool {
+        self.wifi && self.role != Role::Mobile
+    }
+
+    /// The user's answer for a Wi-Fi line. Ignored for other lines.
+    pub fn set_phone(&mut self, yes: bool) {
+        if self.wifi {
+            self.phone = Some(yes);
+            self.set_role(self.wifi_role(yes));
+        }
+    }
+
+    /// Notices that a Wi-Fi adapter is on another network: what was learned
+    /// about the old one does not apply. Returns whether that happened.
+    fn meet_network(&mut self, a: &RawAdapter) -> bool {
+        if a.gateways.iter().any(|g| g.to_string() == self.network) {
+            return false;
+        }
+        // The IPv4 gateway names the network. An IPv6 one may come and go on
+        // the same network, so it only counts where there never was IPv4.
+        let v4 = a.gateways.iter().find(|g| g.is_ipv4());
+        let had_v4 = self.network.parse::<Ipv4Addr>().is_ok();
+        let Some(g) = v4.or_else(|| a.gateways.first().filter(|_| !had_v4)) else {
+            return false;
+        };
+        self.network = g.to_string();
+        self.phone = self.phone.filter(|yes| *yes);
+        self.rt.turn_to_other_network();
+        self.peak = 0.0;
+        self.tested = 0.0;
+        true
     }
 
     /// Records the latest ping result: the reply time, if any, and when that
@@ -239,6 +315,9 @@ impl Lines {
                 rt: Arc::default(),
                 budget: k.budget.clone(),
                 backup: k.backup,
+                wifi: k.wifi,
+                phone: k.phone,
+                network: k.network.clone(),
                 traffic: 0,
                 pong: None,
                 since: Instant::now(),
@@ -308,6 +387,9 @@ impl Lines {
                     rt: Arc::default(),
                     budget: Budget::default(),
                     backup: false,
+                    wifi: false,
+                    phone: None,
+                    network: String::new(),
                     traffic: 0,
                     pong: None,
                     since: now,
@@ -318,7 +400,22 @@ impl Lines {
                 changed = true;
             }
             let l = self.list.iter_mut().find(|l| l.id == a.guid).unwrap();
-            let name = display_name(a, role);
+            l.wifi = a.if_type == WIFI;
+            // Without a connection there is no network to judge by.
+            let keep = l.wifi && !connected && exists;
+            let role = if keep {
+                l.role
+            } else if l.wifi {
+                changed |= l.meet_network(a);
+                l.wifi_role(is_iphone_hotspot(a) || l.network == IPHONE_GATEWAY.to_string())
+            } else {
+                role
+            };
+            let name = if keep {
+                l.name.clone()
+            } else {
+                display_name(a, role)
+            };
             let v4 = if connected {
                 a.ipv4.first().copied()
             } else {
@@ -344,10 +441,9 @@ impl Lines {
                 l.pong = None;
                 l.since = now;
             }
-            l.rt.wifi.store(a.if_type == 71, Relaxed);
             l.name = name;
             l.device = a.description.clone();
-            l.role = role;
+            l.set_role(role);
             l.connected = connected;
             l.if_index = a.if_index;
             l.v4 = v4;
@@ -421,6 +517,9 @@ impl Lines {
                         speed: (l.rt.measured() * 10.0).round() / 10.0,
                         sustained: (l.rt.sustained() * 10.0).round() / 10.0,
                         proven: l.rt.proven(),
+                        wifi: l.wifi,
+                        phone: l.phone,
+                        network: l.network.clone(),
                     },
                 )
             })
@@ -463,7 +562,8 @@ impl Lines {
                 backup: Some(l.backup),
                 speed: l.rt.speed().map(|s| (s * 10.0).round() / 10.0),
                 proven: Some(l.rt.proven()),
-                wifi: Some(l.rt.wifi.load(Relaxed)),
+                wifi: Some(l.maybe_phone()),
+                phone: l.wifi.then_some(l.role == Role::Mobile),
                 online: Some(l.online()),
                 preferred: None,
             })
@@ -484,6 +584,8 @@ impl Lines {
                     if_index: l.if_index,
                     v4: l.v4,
                     v6: l.v6,
+                    wifi: l.maybe_phone(),
+                    epoch: l.rt.epoch(),
                     rt: l.rt.clone(),
                     capacity: l.capacity(),
                     rate: l.rate,
@@ -505,6 +607,9 @@ pub struct ViewLine {
     pub if_index: u32,
     pub v4: Option<Ipv4Addr>,
     pub v6: Option<Ipv6Addr>,
+    /// See `NetPath`: these describe the line as it was at `epoch`.
+    pub wifi: bool,
+    pub epoch: u64,
     pub rt: Arc<LineRt>,
     pub capacity: f64,
     pub rate: f64,
@@ -526,6 +631,8 @@ impl ViewLine {
             role: Some(self.role),
             local: Some(local),
             if_index: Some(self.if_index),
+            wifi: self.wifi,
+            epoch: self.epoch,
             rt: self.rt.clone(),
         })
     }
@@ -594,9 +701,12 @@ impl View {
             && !self.candidates(None).iter().any(|l| l.id == id)
     }
 
+    /// The least busy line for an application. A rule for Ethernet never gets
+    /// Wi-Fi that may be a phone's hotspot.
     pub fn best_of(&self, dest: IpAddr, role: Option<Role>) -> Option<NetPath> {
         self.candidates(role)
             .into_iter()
+            .filter(|l| role != Some(Role::Wired) || !l.wifi)
             .filter_map(|l| l.path_for(dest).map(|p| (l.load_score(), p)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, p)| p)
@@ -657,7 +767,7 @@ fn wired_paths(v: &View, dest: IpAddr, best: Option<u32>) -> Result<Vec<NetPath>
         return Ok(vec![NetPath::system()]);
     }
     let mut lines = v.candidates(Some(Role::Wired));
-    lines.retain(|l| !l.rt.wifi.load(Relaxed));
+    lines.retain(|l| !l.wifi);
     if is_local_destination(dest) {
         return lines
             .iter()
@@ -960,12 +1070,128 @@ mod tests {
         // A phone's hotspot over Wi-Fi is not Ethernet.
         lines.refresh(&[wifi, phone]);
         assert!(used(&lines, "1.1.1.1", Some(5)).is_err());
+        let v = lines.view(true);
+        let dest = "1.1.1.1".parse().unwrap();
         assert!(
-            lines
-                .view(true)
-                .best_of("1.1.1.1".parse().unwrap(), Some(Role::Wired))
-                .is_some()
+            v.best_of(dest, Some(Role::Wired)).is_none(),
+            "app rules too"
         );
+        assert!(v.best_of(dest, None).is_some());
+    }
+
+    #[test]
+    fn a_hotspot_over_wifi_counts_as_a_phone() {
+        let at = |gateway: [u8; 4]| {
+            let mut a = raw("AC1200 Nano USB Adapter", "WiFi 2", true, 71);
+            a.if_index = 5;
+            a.gateways = vec![IpAddr::from(gateway)];
+            a
+        };
+        let (iphone, android, home) = (
+            at([172, 20, 10, 1]),
+            at([192, 168, 43, 1]),
+            at([192, 168, 1, 1]),
+        );
+        let mut lines = Lines::default();
+        let phone = |l: &Lines| {
+            let a = &l.snapshot()[0];
+            assert_eq!(a.phone, Some(a.role == Role::Mobile));
+            assert_eq!(a.wifi, Some(a.role != Role::Mobile), "unsure only if not");
+            a.phone.unwrap()
+        };
+        // An iPhone is recognised by its network, home Wi-Fi is not a phone.
+        lines.refresh(&[home.clone()]);
+        assert!(!phone(&lines));
+        lines.list[0].rt.set_measured(80.0);
+        lines.list[0].rt.restore_proof(80.0, true);
+        assert!(lines.refresh(&[iphone.clone()]));
+        assert!(phone(&lines));
+        assert_eq!(lines.list[0].name, "iPhone (WiFi 2)");
+        assert_eq!(lines.list[0].rt.speed(), None, "another network");
+        assert!(!lines.list[0].rt.proven());
+        // Out of reach: stays what it was, also after a restart.
+        let mut away = iphone.clone();
+        away.gateways.clear();
+        lines.refresh(&[away]);
+        assert!(!lines.list[0].connected && phone(&lines));
+        assert_eq!(lines.list[0].name, "iPhone (WiFi 2)");
+        assert!(phone(&Lines::from_known(&lines.known())));
+        // "No" holds on this network, also after a restart, and nowhere else.
+        lines.refresh(&[iphone.clone()]);
+        lines.list[0].set_phone(false);
+        lines.refresh(&[iphone.clone()]);
+        let mut lines = Lines::from_known(&lines.known());
+        lines.refresh(&[iphone.clone()]);
+        assert!(!phone(&lines));
+        lines.refresh(&[home.clone()]);
+        lines.refresh(&[iphone]);
+        assert!(phone(&lines), "never hides a phone for good");
+        // IPv6 gateways come, go and change places on the same network.
+        let v6: IpAddr = "fe80::1".parse().unwrap();
+        lines.list[0].set_phone(false);
+        let mut both = at([172, 20, 10, 1]);
+        both.gateways.insert(0, v6);
+        lines.refresh(&[both.clone()]);
+        assert!(!phone(&lines), "still the same network");
+        both.gateways = vec![v6];
+        lines.refresh(&[both]);
+        assert!(!phone(&lines));
+        lines.list[0].set_phone(true);
+        lines.refresh(&[at([172, 20, 10, 1])]);
+        lines.list[0].phone = None;
+        // "Yes" for Android stays, even when its network changes.
+        lines.refresh(&[android]);
+        assert!(!phone(&lines), "cannot be recognised");
+        lines.list[0].set_phone(true);
+        lines.refresh(&[at([192, 168, 77, 1])]);
+        assert!(phone(&lines));
+        assert_eq!(lines.list[0].name, "Phone (WiFi 2)");
+        lines.list[0].set_phone(false);
+        lines.refresh(&[home]);
+        assert!(!phone(&lines));
+        // A cable is never asked about.
+        let mut cable = Lines::default();
+        cable.refresh(&[raw("Intel(R) Ethernet", "Ethernet", true, 6)]);
+        cable.list[0].set_phone(true);
+        assert_eq!(cable.snapshot()[0].phone, None);
+        assert_eq!(cable.list[0].role, Role::Wired);
+    }
+
+    #[test]
+    fn a_hotspot_follows_the_rules_for_phones() {
+        let mut eth = raw("Intel(R) Ethernet", "Ethernet", true, 6);
+        eth.if_index = 3;
+        let mut wifi = raw("AC1200 Nano USB Adapter", "WiFi 2", true, 71);
+        wifi.if_index = 5;
+        wifi.gateways = vec!["172.20.10.1".parse().unwrap()];
+        let mut lines = Lines::default();
+        lines.refresh(&[eth, wifi]);
+        let v = lines.view(true);
+        let dest: IpAddr = "1.1.1.1".parse().unwrap();
+        let on = |role| v.best_of(dest, Some(role)).unwrap().if_index;
+        assert_eq!(on(Role::Mobile), Some(5), "5G only");
+        assert_eq!(on(Role::Wired), Some(3), "Ethernet only");
+        assert_eq!(wired_paths(&v, dest, Some(3)).unwrap().len(), 1);
+        let paths = select_paths(&v, dest, None, 3).unwrap();
+        assert_eq!(paths[1].role, Some(Role::Mobile), "receipts name it");
+        // An app rule for Ethernet never gets Wi-Fi that may be a hotspot, not
+        // even when nothing else is left.
+        lines.list[1].set_phone(false);
+        lines.list[0].enabled = false;
+        // Published views describe the line as it was: when it changes, paths
+        // from an old view are stale at once, before a new one is out.
+        let v = lines.view(true);
+        let old = v.best_of(dest, None).unwrap();
+        assert!(old.wifi && old.role == Some(Role::Wired) && !old.stale());
+        lines.list[1].set_phone(true);
+        assert!(v.best_of(dest, Some(Role::Wired)).is_none());
+        assert!(wired_paths(&v, dest, Some(3)).is_err());
+        assert!(old.stale() && v.best_of(dest, None).unwrap().stale());
+        assert!(!lines.view(true).best_of(dest, None).unwrap().stale());
+        lines.list[1].set_phone(false);
+        let v = lines.view(true);
+        assert!(v.best_of(dest, Some(Role::Wired)).is_none());
+        assert_eq!(v.best_of(dest, None).unwrap().if_index, Some(5));
     }
 
     #[test]
