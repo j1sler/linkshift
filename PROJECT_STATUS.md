@@ -217,3 +217,15 @@ Still not run: torrent, browsers through the proxy, IPv6.
 - **Change:** `CONTRIBUTING.md` with two test plans, mobile data costs, an issue form (`.github/ISSUE_TEMPLATE/test-report.yml`), privacy rules and the limits for code changes. Linked in the README. Corrected the speed test numbers in docs/backend.md (6 s, 100 MB cap).
 - **Evidence:** example links and checksums checked against the publishers' lists; the `compare` command accepted by the packaged 0.1.0 and the current engine up to the line check (no phone connected, so not run in full).
 - **Next:** a 0.2.0 release, so testers do not have to build it. Owner may turn on GitHub's private vulnerability reporting.
+
+### First live test of 0.2 with the iPhone (2026-12-22)
+
+- **Status:** Done, pushed to `main` with the owner's OK.
+- **Change:** `tests/live/goals.cjs` added. Speed test fixed: Cloudflare answers HTTP 403 from 100 MB per request, so it failed every time (0.1.0 uses the same request). Results in README, docs/backend.md, CHANGELOG and the release text.
+- **Evidence:** 3.4 GB ISO, checksums ok. Ethernet only 146 s, 0 GB phone; Fastest 77 s, 1.62 GB; Finish within 97 s: 92 s, 0.90 GB. Backup line: 0 MB, then all traffic, then 0 MB over the phone. 2.94 GB phone data in total. Proxy settings unchanged.
+- **Problem found and fixed:** the first estimate for Fastest announced 0.75 GB of phone data and used 1.62 GB, because the 6 s speed test misses the phone's ramp-up of about 15 s. The dialog now shows a range until two long transfers agree. Tested with these numbers, not in another live run.
+- **Review (GPT 6.2 Sol, read-only, four passes):** the first pass had 9 findings (2 high). The fixes caused or left 2 more high ones, for example a speed test limit that would have let a Wi-Fi hotspot use up to 4 GB; both fixed. Fixed in total: proof of a line's speed, "no phone data" only when certain, budget warning with overhead, refusals per line, per-line speed test rates, and a stricter live script.
+  - **Left open, judged low by us, rated high by the reviewer:** in the manual live script only, a hotspot switched on during the test can carry data for a second or two before the stop. Stated in the script.
+  - The live script was checked offline after these changes; its full run was before them.
+- **Not tested:** pulling the cable, internet loss behind the router, Android, Wi-Fi, IPv6, VPN.
+- **Next:** rebuild and start the packaged app, then the release checklist in AGENTS.md before publishing 0.2.0.

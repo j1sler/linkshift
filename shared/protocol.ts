@@ -48,6 +48,9 @@ const adapter = z.object({
   backup: z.boolean().optional(),
   // Optional extension: measured speed in Mbps, absent until measured.
   speed: amount.optional(),
+  // Optional extension: two long transfers confirmed `speed`. Until then show a
+  // range: a speed test ends before a phone reaches full speed.
+  proven: z.boolean().optional(),
   // Optional extensions. `wifi` lines are not used by goal "ethernet", because
   // they may be a phone's hotspot. `online` is false when a connected line lost
   // its internet access. `preferred`: Windows sends internet traffic over it.
@@ -122,6 +125,8 @@ export const snapshot = z.object({
       mobile: amount,
       both: amount,
       at: amount,
+      // Optional extension: why a value is missing or may be too low.
+      note: z.string().optional(),
     })
     .nullable(),
   warning: z.string().optional(),

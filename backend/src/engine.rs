@@ -46,7 +46,7 @@ fn now_ms() -> f64 {
 
 /// Latest ping per line: source address, reply time and when it finished.
 type Pings = Arc<Mutex<HashMap<String, (Ipv4Addr, Option<f64>, Instant)>>>;
-type TestTask = JoinHandle<Result<(f64, f64, f64), String>>;
+type TestTask = JoinHandle<Result<speedtest::Speeds, String>>;
 
 pub struct Engine {
     started: f64,
@@ -388,13 +388,14 @@ impl Engine {
         let (task, wired_id, mobile_id, previous) = self.test_task.take().unwrap();
         let res = futures_now(task);
         match res {
-            Some(Ok((w, m, b))) => {
+            Some(Ok((w, m, b, note))) => {
                 self.test = Some(Test {
                     running: false,
                     wired: w,
                     mobile: m,
                     both: b,
                     at: now_ms(),
+                    note,
                 });
                 for l in self.lines.list.iter_mut() {
                     let measured = if Some(&l.id) == wired_id.as_ref() {
@@ -407,9 +408,9 @@ impl Engine {
                     l.tested = measured;
                     // A limited line shows its limit, not what it can do.
                     if measured > 0.0 && l.limit == 0.0 {
-                        l.rt.set_measured(measured);
+                        l.rt.tested(measured);
                     } else {
-                        l.rt.observe(measured, false);
+                        l.rt.observe(measured, 0.0, false, true);
                     }
                 }
             }
@@ -521,7 +522,7 @@ impl Engine {
             caps: if self.locked { vec![] } else { CAPS.to_vec() },
             started: self.started,
             history: self.history.iter().copied().collect(),
-            test: self.test,
+            test: self.test.clone(),
             warning: self.warning(),
             system_proxy: (!self.locked).then(|| self.routing.state()),
             features: if self.locked {
@@ -766,13 +767,14 @@ impl Engine {
                     .iter()
                     .find(|p| p.role == Some(Role::Mobile))
                     .map(|p| p.key.clone());
-                let previous = self.test;
+                let previous = self.test.clone();
                 self.test = Some(Test {
                     running: true,
                     wired: 0.0,
                     mobile: 0.0,
                     both: 0.0,
                     at: now_ms(),
+                    note: None,
                 });
                 self.test_note = None;
                 let view = self.view.clone();

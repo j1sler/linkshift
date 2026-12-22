@@ -59,6 +59,11 @@ impl Limiter {
     }
 }
 
+/// A phone took about 15 s to reach full speed in the live test.
+const PROOF_SECS: f64 = 20.0;
+/// Two speeds agree when neither is more than a quarter above the other.
+const AGREE: f64 = 1.25;
+
 /// Runtime handles shared by everything that sends traffic over one line.
 #[derive(Default)]
 pub struct LineRt {
@@ -78,6 +83,12 @@ pub struct LineRt {
     pub wifi: AtomicBool,
     /// Measured speed in Mbps as f64 bits (0 = never measured).
     speed: AtomicU64,
+    /// Best average of a long transfer without a limit (Mbps as f64 bits).
+    sustained: AtomicU64,
+    /// Two such transfers agreed. One is not enough: its server may have been
+    /// the slow part. A speed test never counts, because it is over before a
+    /// phone reaches full speed.
+    proven: AtomicBool,
     /// Cancelled to close every proxy tunnel on this line (budget reached).
     cut: Mutex<tokio_util::sync::CancellationToken>,
     /// The same for tunnels that were placed here automatically, not by an
@@ -100,16 +111,61 @@ impl LineRt {
         let (m, limit) = (self.measured(), self.limiter.mbps());
         (m > 0.0).then_some(if limit > 0.0 { m.min(limit) } else { m })
     }
-    /// Learns from a real transfer. A slow server or a shared link says little
-    /// about the line, so only a transfer that had the line to itself can lower
-    /// the value, and only gradually.
-    pub fn observe(&self, mbps: f64, alone: bool) {
+    pub fn proven(&self) -> bool {
+        self.proven.load(Ordering::Relaxed)
+    }
+    pub fn sustained(&self) -> f64 {
+        f64::from_bits(self.sustained.load(Ordering::Relaxed))
+    }
+    /// Restores what an earlier engine learned.
+    pub fn restore_proof(&self, sustained: f64, proven: bool) {
+        if sustained.is_finite() && sustained > 0.0 {
+            self.sustained.store(sustained.to_bits(), Ordering::Relaxed);
+            self.proven.store(proven, Ordering::Relaxed);
+        }
+    }
+    /// Learns from a real transfer that ran for `secs`; `limited` if a speed
+    /// limit applied during any part of it. A slow server or a shared link says
+    /// little about the line, so only a transfer that had the line to itself
+    /// can lower the value, and only gradually.
+    pub fn observe(&self, mbps: f64, secs: f64, alone: bool, limited: bool) {
         let old = self.measured();
         if mbps > old {
             self.set_measured(mbps);
-        } else if alone && self.limiter.mbps() == 0.0 {
+        } else if alone && !limited {
             self.set_measured(old * 0.8 + mbps * 0.2);
         }
+        if limited || secs < PROOF_SECS || mbps <= 0.0 {
+            return;
+        }
+        let best = self.sustained();
+        let start_over = || {
+            self.sustained.store(mbps.to_bits(), Ordering::Relaxed);
+            self.proven.store(false, Ordering::Relaxed);
+        };
+        if mbps > best * AGREE {
+            start_over(); // faster than thought
+        } else if mbps * AGREE >= best {
+            let best = best.max(mbps);
+            self.sustained.store(best.to_bits(), Ordering::Relaxed);
+            self.proven.store(true, Ordering::Relaxed);
+            // From here on the sustained speed counts, not a first impression.
+            self.set_measured(best);
+        } else if self.measured() * AGREE < best {
+            start_over(); // slower again and again: the line has changed
+        }
+    }
+    /// Takes over a speed test. It says less than the transfers that proved a
+    /// speed, so it cannot lower that. If it is much faster, the line has
+    /// changed and the proof is void.
+    pub fn tested(&self, mbps: f64) {
+        if self.proven() {
+            if mbps <= self.sustained() * AGREE {
+                return;
+            }
+            self.proven.store(false, Ordering::Relaxed);
+        }
+        self.set_measured(mbps);
     }
     pub fn cut_auto_token(&self) -> tokio_util::sync::CancellationToken {
         self.cut_auto.lock().unwrap().clone()

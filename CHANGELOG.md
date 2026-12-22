@@ -17,6 +17,10 @@
 - The engine remembers each line's measured speed between starts.
 - A download limited to one kind of line no longer falls back to Windows routing when that line has no address of the needed family.
 
+**Fixed**
+- **The speed test failed for everyone** with "could not download any data", most likely in 0.1.0 as well: Cloudflare's test server now refuses requests of 100 MB or more. LinkShift asks for less, and says so if a server refuses, also when only one line is refused.
+- The speed test could measure nothing on gigabit Ethernet, because its data limit was reached during the warm-up. The limit is now 1 GB per phase on Ethernet, and still 100 MB on a phone or Wi-Fi.
+
 **Fixed before release**
 
 An external review (GPT 6.2 Sol, read-only, two passes) and our own tests found these problems in the new 0.2 code. None of them shipped in 0.1.
@@ -51,7 +55,8 @@ An external review (GPT 6.2 Sol, read-only, two passes) and our own tests found 
 - Goals apply to downloads added in LinkShift, not to Steam or other apps.
 - *Finish within* is a best effort, not a promise. If Ethernet slows to a crawl near the end, the last few pieces already assigned to it can still delay the finish.
 - With *Ethernet only*, Windows may still look up host names over the phone (a few bytes).
-- Goals, receipts and backup lines are tested with local fixtures. Time and data on real lines have not been measured yet.
+- Goals, receipts and the backup line were measured once on one PC (docs/backend.md). In that test *Fastest* used 1.6 GB of phone data instead of the announced 0.75 GB, because the short speed test missed the phone's full speed. The Add dialog now shows a range until two longer downloads have confirmed the speed. It is a cautious estimate, not a limit: set a data budget if your plan is limited.
+- Receipts count downloaded data only. The phone's interface counted about 7 % more in our test.
 
 ## 0.1.0: first prototype
 

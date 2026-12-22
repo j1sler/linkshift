@@ -54,6 +54,10 @@ pub struct Adapter {
     /// Optional extension: measured speed in Mbps, absent until measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
+    /// Optional extension: two long transfers confirmed `speed`. Until then it is
+    /// only a first impression and estimates should show a range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proven: Option<bool>,
     /// Optional extension: Wi-Fi, which "Ethernet only" does not use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wifi: Option<bool>,
@@ -194,13 +198,16 @@ pub struct Point {
     pub mobile: f64,
 }
 
-#[derive(Serialize, Clone, Copy, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct Test {
     pub running: bool,
     pub wired: f64,
     pub mobile: f64,
     pub both: f64,
     pub at: f64,
+    /// Optional extension: why a value is missing or may be too low.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Optional, backward-compatible extension: opt-in Windows proxy routing for

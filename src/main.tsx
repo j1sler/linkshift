@@ -453,7 +453,8 @@ function Content({
             </div>
           ))}
         </div>
-        {Math.max(test.wired, test.mobile) > 0 && (
+        {test.note && <p role="alert">{test.note}.</p>}
+        {!test.note && Math.max(test.wired, test.mobile) > 0 && (
           <p>
             {Math.round(
               100 * (test.both / Math.max(test.wired, test.mobile) - 1),
@@ -1226,6 +1227,27 @@ const valid = (link: string) => {
   }
 };
 const MINUTES = "Enter between 1 and 10080 minutes (one week).";
+/** Phone data as one number, or as a range while a line's speed is new. Says
+ * "no phone data" only when that is certain. */
+const phoneData = (c: Exclude<Estimate, string>) => {
+  const wifi = "unknown over Wi-Fi";
+  if (c.mobileMax < 1e6)
+    return c.wifi
+      ? "phone data " + wifi
+      : c.standby
+        ? "phone only if needed"
+        : "no phone data";
+  const amount =
+    c.mobile < 1e6
+      ? "up to " + bytes(c.mobileMax)
+      : c.mobileMax > c.mobile * 1.1
+        ? bytes(c.mobile) + " to " + bytes(c.mobileMax)
+        : bytes(c.mobile);
+  return amount + (c.wifi ? " + " + wifi : " phone data");
+};
+// The budget counts everything on the line. In the live test that was 7 % more
+// than the downloaded data.
+const OVERHEAD = 1.08;
 const validMinutes = (m: string) => Number(m) >= 1 && Number(m) <= 10080;
 /** What each goal would cost for the link in the Add dialog. */
 function Goals({
@@ -1329,13 +1351,27 @@ function Goals({
         : "No line can be used, or a VPN is active.";
     if (chosen === "unmeasured")
       return "Run a speed test on Connections to see time and phone data.";
-    if (!answer.ranged) return "This server allows only one line per download.";
+    const most = chosen.mobileMax * OVERHEAD;
+    const budget =
+      left === undefined || most <= left
+        ? ""
+        : (chosen.mobile * OVERHEAD > left ? "Needs" : "May need") +
+          " more than the " +
+          bytes(left) +
+          " left in the phone budget.";
+    if (!answer.ranged)
+      return (
+        "This server allows only one line per download. " + budget
+      ).trim();
     if (!chosen.fits)
-      return "Not possible at the measured speeds. All lines will be used.";
-    if (left !== undefined && chosen.mobile > left)
-      return "More than the " + bytes(left) + " left in the phone budget.";
+      return (
+        "Not possible at the measured speeds. All lines will be used. " + budget
+      ).trim();
+    if (budget) return budget;
     if (!d.active && !strict)
       return "Boost is off, so this uses one line until you start it.";
+    if (chosen.mobileMax > Math.max(1e6, chosen.mobile * 1.1))
+      return "Phone data is a range until the real speed is known.";
     return "Estimates from the measured speed of your lines.";
   };
   return (
@@ -1357,7 +1393,10 @@ function Goals({
               <small>{sub}</small>
             </div>
             {c && (
-              <div className="cost">
+              <div
+                className="cost"
+                title="Phone data without protocol overhead. Your carrier may count more."
+              >
                 {typeof c === "string" ? (
                   <small>
                     {c === "unmeasured" ? "Not measured yet" : "Not available"}
@@ -1367,11 +1406,7 @@ function Goals({
                     <b className={c.fits ? "" : "warn"}>
                       about {duration(c.secs)}
                     </b>
-                    <small>
-                      {c.mobile > 0
-                        ? bytes(c.mobile) + " phone data"
-                        : "no phone data"}
-                    </small>
+                    <small>{phoneData(c)}</small>
                   </>
                 )}
               </div>

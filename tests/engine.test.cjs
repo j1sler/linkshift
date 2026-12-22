@@ -48,15 +48,19 @@ test("goal estimates match the documented benchmark and stay honest", () => {
   assert.equal(est("deadline", fresh, size, 60), "unmeasured");
   // Boost off, a backup phone or an empty budget: Ethernet carries it all.
   const spent = { budget: 5, used: 5 };
-  for (const s of [
+  // A phone that is out of budget cannot step in; the others could.
+  for (const [i, s] of [
     at(false, line("wired", 100), line("mobile", 100)),
     at(true, line("wired", 100), line("mobile", 100, { backup: true })),
     at(true, line("wired", 100), line("mobile", 100, spent)),
-  ])
+  ].entries())
     assert.deepEqual(est("fastest", s, 1e9), {
       secs: 80,
       mobile: 0,
+      mobileMax: 0,
       fits: true,
+      standby: i < 2,
+      wifi: false,
     });
   const phoneOnly = at(true, line("mobile", 100, { backup: true }));
   assert.equal(est("fastest", phoneOnly, 1e9).mobile, 1e9);
@@ -86,6 +90,53 @@ test("goal estimates match the documented benchmark and stay honest", () => {
   const wifi = at(true, line("wired", 100, { wifi: true }));
   assert.equal(est("ethernet", wifi, 1e9), "unavailable");
   assert.equal(est("fastest", wifi, 1e9).secs, 80);
+});
+test("a first impression of the phone gives a range that holds", () => {
+  const line = (role, speed, proven) => ({
+    role,
+    speed,
+    proven,
+    enabled: true,
+    connected: true,
+  });
+  const est = (goal, wired, mobile, within) => {
+    const d = { active: true, adapters: [wired, mobile] };
+    return estimate(goal, situation(d, goal), 3405469696, within);
+  };
+  // Live test, 2026-12-22: right after the speed test, "Fastest" announced
+  // 0.75 GB and used 1.62 GB (1.74 GB on the interface).
+  const eth = line("wired", 240.5, false);
+  const fresh = est("fastest", eth, line("mobile", 64.7, false));
+  assert.ok(fresh.mobile < 0.8e9);
+  assert.ok(fresh.mobileMax > 1.74e9 && fresh.mobileMax < 2.3e9);
+  // Ethernet looked fast enough for 120 s but needed 146 s.
+  const due = est("deadline", eth, line("mobile", 64.7, false), 120);
+  assert.equal(due.mobile, 0);
+  assert.ok(due.mobileMax > 0.3e9, "not a promise of zero");
+  const unknown = est("deadline", eth, line("mobile", undefined), 120);
+  assert.ok(unknown.mobile === 0 && unknown.mobileMax > 0.3e9);
+  // Proven lines give one number, and Ethernet only is always zero.
+  const sure = [line("wired", 190, true), line("mobile", 170, true)];
+  const known = est("fastest", ...sure);
+  assert.equal(known.mobileMax, known.mobile);
+  assert.equal(est("ethernet", eth, line("mobile", 64.7)).mobileMax, 0);
+  // Zero is a promise only when nothing can change it.
+  const calm = est("deadline", ...sure, 600);
+  assert.ok(calm.mobileMax === 0 && calm.standby, "the phone may still join");
+  assert.equal(est("ethernet", ...sure).standby, false);
+  const wifi = { ...line("wired", 100, true), wifi: true };
+  const d = { active: true, adapters: [wifi] };
+  const hotspot = estimate("fastest", situation(d, "fastest"), 1e9);
+  assert.ok(hotspot.mobileMax === 0 && hotspot.wifi, "may be a hotspot");
+  const spare = {
+    active: true,
+    adapters: [sure[0], { ...wifi, backup: true }],
+  };
+  const waits = estimate("fastest", situation(spare, "fastest"), 1e9);
+  assert.ok(waits.standby && !waits.wifi, "a hotspot kept as a backup");
+  // The upper end never exceeds the file.
+  const slow = est("fastest", line("wired", 5), line("mobile", 100));
+  assert.ok(slow.mobileMax <= 3405469696);
 });
 test("demo goals, receipts, backup, ledger and line check", async () => {
   const m = new Demo(1e6);
@@ -142,7 +193,14 @@ test("snapshots from engines without the 0.2 extensions still parse", () => {
   const old = structuredClone(new Demo(1e6).state);
   for (const k of ["features", "ledger"]) delete old[k];
   for (const a of old.adapters)
-    for (const k of ["backup", "speed", "wifi", "online", "preferred"])
+    for (const k of [
+      "backup",
+      "speed",
+      "proven",
+      "wifi",
+      "online",
+      "preferred",
+    ])
       delete a[k];
   for (const j of old.jobs) delete j.goal;
   assert.ok(snapshot.safeParse(old).success);

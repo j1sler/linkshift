@@ -93,6 +93,11 @@ pub struct Known {
     /// Measured speed in Mbps (0 = never measured).
     #[serde(default)]
     pub speed: f64,
+    /// See `LineRt::sustained`.
+    #[serde(default)]
+    pub sustained: f64,
+    #[serde(default)]
+    pub proven: bool,
 }
 
 /// A line that used to answer pings counts as dead after this long without a
@@ -244,6 +249,7 @@ impl Lines {
             let rt = &l.list.last().unwrap().rt;
             rt.limiter.set_mbps(k.limit);
             rt.set_measured(k.speed);
+            rt.restore_proof(k.sustained, k.proven);
         }
         l.sort();
         l
@@ -413,6 +419,8 @@ impl Lines {
                         budget: l.budget.clone(),
                         backup: l.backup,
                         speed: (l.rt.measured() * 10.0).round() / 10.0,
+                        sustained: (l.rt.sustained() * 10.0).round() / 10.0,
+                        proven: l.rt.proven(),
                     },
                 )
             })
@@ -454,6 +462,7 @@ impl Lines {
                 used: Some(l.budget.used as f64),
                 backup: Some(l.backup),
                 speed: l.rt.speed().map(|s| (s * 10.0).round() / 10.0),
+                proven: Some(l.rt.proven()),
                 wifi: Some(l.rt.wifi.load(Relaxed)),
                 online: Some(l.online()),
                 preferred: None,
@@ -910,6 +919,9 @@ mod tests {
         assert!(restored.list[1].backup && !restored.list[0].backup);
         assert_eq!(restored.list[1].rt.speed(), Some(181.2));
         assert_eq!(restored.list[0].rt.speed(), None);
+        assert!(!restored.list[1].rt.proven());
+        lines.list[1].rt.restore_proof(170.0, true);
+        assert!(Lines::from_known(&lines.known()).list[1].rt.proven());
         // State written by 0.1.0 has neither field.
         let old: Known =
             serde_json::from_str(r#"{"name":"E","device":"D","role":"wired"}"#).unwrap();
@@ -980,15 +992,69 @@ mod tests {
     fn line_speed_learns_carefully_and_respects_the_limit() {
         let rt = LineRt::default();
         assert_eq!(rt.speed(), None);
-        rt.observe(180.0, false);
+        rt.observe(180.0, 30.0, false, false);
         assert_eq!(rt.speed(), Some(180.0));
-        rt.observe(20.0, false);
+        rt.observe(20.0, 30.0, false, false);
         assert_eq!(rt.speed(), Some(180.0), "a shared transfer never lowers it");
-        rt.observe(80.0, true);
+        rt.observe(80.0, 30.0, true, false);
         assert_eq!(rt.speed(), Some(160.0));
         rt.limiter.set_mbps(50.0);
         assert_eq!(rt.speed(), Some(50.0));
         assert_eq!(rt.measured(), 160.0);
+        assert!(!rt.proven(), "one agreeing pair is still missing");
+    }
+
+    #[test]
+    fn two_agreeing_long_transfers_prove_a_speed() {
+        // Numbers from the live test on 2026-12-22.
+        let rt = LineRt::default();
+        rt.tested(64.7);
+        rt.observe(200.0, 6.0, false, false);
+        rt.tested(64.7);
+        assert_eq!(rt.measured(), 64.7, "not proven: the latest test counts");
+        // A limit hides what the line can do, also after it is removed.
+        for _ in 0..3 {
+            rt.observe(55.0, 60.0, true, true);
+        }
+        assert!(!rt.proven() && rt.sustained() == 0.0);
+        assert_eq!(rt.measured(), 64.7);
+        // A slow server, then the phone's real speed: they disagree.
+        rt.observe(60.0, 60.0, false, false);
+        assert!(!rt.proven(), "one transfer is not enough");
+        rt.observe(168.0, 77.0, false, false);
+        assert!(!rt.proven(), "the first one was not the line's speed");
+        rt.observe(180.0, 40.0, false, false);
+        assert!(rt.proven());
+        assert_eq!(rt.measured(), 180.0);
+        // Slow servers and short tests do not undo it.
+        rt.observe(12.0, 60.0, false, false);
+        for _ in 0..10 {
+            rt.tested(64.7);
+        }
+        assert!(rt.proven() && rt.measured() == 180.0);
+        // Slow again and again with the line to itself: the line has changed.
+        for _ in 0..2 {
+            rt.observe(40.0, 60.0, true, false);
+        }
+        assert!(!rt.proven() && rt.sustained() == 40.0);
+        rt.observe(42.0, 60.0, true, false);
+        assert!(rt.proven() && rt.measured() == 42.0, "the new speed");
+        // Only real samples count: 100, 10 and 66 never agree.
+        let odd = LineRt::default();
+        for mbps in [100.0, 10.0, 66.0] {
+            odd.observe(mbps, 60.0, true, false);
+            assert!(!odd.proven(), "{mbps}");
+        }
+        // Much faster than ever: the proof is void.
+        rt.restore_proof(180.0, true);
+        rt.tested(400.0);
+        assert!(!rt.proven() && rt.measured() == 400.0);
+        // An optimistic test gives way to what the line really sustains.
+        let eth = LineRt::default();
+        eth.tested(240.5);
+        eth.observe(187.0, 146.0, true, false);
+        eth.observe(190.0, 146.0, true, false);
+        assert!(eth.proven() && eth.measured() == 190.0);
     }
 
     #[test]

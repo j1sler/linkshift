@@ -8,6 +8,11 @@ const TOGETHER = 0.9;
 // Same limits as `Pace` in backend/src/download.rs.
 const joins = (left: number) => left * 0.98 - 0.5;
 const leaves = (left: number) => left * 0.93 - 1;
+// How far a line's first impression may be off. In the live test the speed test
+// saw 64.7 Mbps on a phone that later held 180 to 250, and 240.5 Mbps on an
+// Ethernet line that averaged 187.
+const PHONE_UP = 4;
+const WIRED_DOWN = 0.75;
 const STAY = 4; // seconds the phone stays at least once it joined
 
 /** Mbps, null = never measured, undefined = no such line can be used. */
@@ -15,9 +20,27 @@ export type Speed = number | null | undefined;
 export interface Situation {
   wired: Speed;
   mobile: Speed;
+  /** Two long transfers confirmed the speed of all these lines. */
+  wiredProven?: boolean;
+  mobileProven?: boolean;
+  /** One of the lines is Wi-Fi, which may be a phone's hotspot. */
+  wifi?: boolean;
+  /** A phone could take over, also a backup or a hotspot over Wi-Fi. */
+  standby?: boolean;
 }
 export type Estimate =
-  | { secs: number; mobile: number; fits: boolean }
+  /** Phone data in bytes, without protocol overhead: `mobile` at the known speeds, `mobileMax` if a line
+   * turns out as different as a first impression can be. */
+  | {
+      secs: number;
+      mobile: number;
+      mobileMax: number;
+      fits: boolean;
+      /** The phone joins if Ethernet is slower than expected or fails. */
+      standby: boolean;
+      /** Uses Wi-Fi, so phone data on it would not be recognised. */
+      wifi: boolean;
+    }
   | "unmeasured"
   | "unavailable";
 
@@ -62,9 +85,16 @@ export function situation(
       (a.preferred ? 0 : 1);
     lines = [...lines].sort((a, b) => rank(a) - rank(b)).slice(0, 1);
   }
+  const wired = lines.filter((a) => a.role === "wired");
+  const mobile = lines.filter((a) => a.role === "mobile");
   return {
-    wired: total(lines.filter((a) => a.role === "wired")),
-    mobile: total(lines.filter((a) => a.role === "mobile")),
+    wired: total(wired),
+    mobile: total(mobile),
+    wiredProven: wired.every((a) => a.proven),
+    mobileProven: mobile.every((a) => a.proven),
+    wifi: wired.some((a) => a.wifi),
+    standby:
+      goal !== "ethernet" && usable.some((a) => a.role === "mobile" || a.wifi),
   };
 }
 
@@ -75,8 +105,40 @@ export function estimate(
   size: number,
   within = 0,
 ): Estimate {
+  const base = plan(goal, s, size, within);
+  if (typeof base === "string") return base;
+  let mobileMax = base.mobile;
+  if (s.wired && s.mobile !== undefined) {
+    // An unmeasured phone could be fast, so assume 1 Gbps for the upper end.
+    const phones = !s.mobile
+      ? [1000]
+      : s.mobileProven
+        ? [s.mobile]
+        : [s.mobile, s.mobile * PHONE_UP];
+    const cables = s.wiredProven ? [s.wired] : [s.wired, s.wired * WIRED_DOWN];
+    for (const mobile of phones)
+      for (const wired of cables) {
+        const p = plan(goal, { wired, mobile }, size, within);
+        if (typeof p !== "string") mobileMax = Math.max(mobileMax, p.mobile);
+      }
+  }
+  return {
+    ...base,
+    mobileMax,
+    standby: !!s.standby,
+    wifi: !!s.wifi,
+  };
+}
+
+type Plan = { secs: number; mobile: number; fits: boolean };
+function plan(
+  goal: Goal,
+  s: Situation,
+  size: number,
+  within: number,
+): Plan | "unmeasured" | "unavailable" {
   const megabits = (size * 8) / 1e6;
-  const alone = (speed: Speed, mobile: boolean): Estimate => {
+  const alone = (speed: Speed, mobile: boolean): ReturnType<typeof plan> => {
     if (speed === undefined) return "unavailable";
     if (!speed) return "unmeasured";
     const secs = megabits / speed;

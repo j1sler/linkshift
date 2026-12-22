@@ -51,7 +51,7 @@ There is no 0.2 download yet, so [build it from source](README.md#build-from-sou
 
 1. **Lines.** On **Connections**, press **Check my lines**. Is the explanation right for your setup?
 2. **Speed.** Press **Run speed test**. It uses mobile data, at most about 400 MB.
-3. **Goals.** Press **Start boost**. Download the same large file once per goal. For the 3.4 GB file, expect very roughly 1.7 GB of phone data for *Fastest*, less for *Finish within…*, and none for *Ethernet only*. For *Finish within…*, choose a time between the other two estimates. Write down:
+3. **Goals.** Press **Start boost**. Download the same large file once per goal. For the 3.4 GB file, expect very roughly 1.7 GB of phone data for *Fastest*, less for *Finish within…*, and none for *Ethernet only*. The first estimates of phone data are a range, not a limit, so set a data budget for the phone first if your plan is limited. For *Finish within…*, choose a time between the other two estimates. Write down:
    - the time and phone data the dialog promised
    - what the receipt said afterwards
    - what the phone's own data counter said, if it has one

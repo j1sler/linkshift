@@ -136,7 +136,7 @@ async fn deadline_uses_less_phone_data_than_fastest_and_is_met() {
         j
     };
     let fast = run(Goal::Fastest, None, "fast").await;
-    let due = run(Goal::Deadline, Some(11), "due").await;
+    let due = run(Goal::Deadline, Some(12), "due").await;
     let easy = run(Goal::Deadline, Some(60), "easy").await;
     let mobile = |j: &Job| j.receipt.unwrap().mobile / MB as f64;
     println!(

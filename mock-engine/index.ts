@@ -42,6 +42,7 @@ const line = (mobile: boolean): Adapter => ({
   bytes: 0,
   backup: false,
   speed: mobile ? 268 : 98,
+  proven: true,
   wifi: false,
   online: true,
   preferred: !mobile,

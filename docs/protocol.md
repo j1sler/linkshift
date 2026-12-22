@@ -36,12 +36,14 @@ Optional extension (backward compatible): a snapshot may include `systemProxy: {
 Optional extensions in 0.2 (all backward compatible; older shells drop unknown fields, older engines omit them):
 
 - `features`: names of supported extensions, currently `goals`, `backup`, `ledger` and `lineCheck`. They are not in `caps`, because older shells reject a snapshot with an unknown capability name. Shells must ignore names they do not know.
-- Adapter `backup` (use only when no other line works) and `speed` (measured Mbps, absent until measured), `wifi`, `online` (false when a connected line lost its internet access) and `preferred` (Windows sends internet traffic over it). `setAdapter` accepts `backup`.
+- Adapter `backup` (use only when no other line works) and `speed` (measured Mbps, absent until measured), `proven` (two long transfers confirmed it; until then show a range), `wifi`, `online` (false when a connected line lost its internet access) and `preferred` (Windows sends internet traffic over it). `setAdapter` accepts `backup`.
 - `addDownload` accepts `goal` (`"fastest"`, `"deadline"` or `"ethernet"`, default `"fastest"`) and `deadline` (Unix milliseconds, required with `"deadline"`).
 - Jobs added by the user report `goal`, `deadline`, `late` (the deadline was missed, or will be at the current speed) and, once completed, `receipt: {secs, saved?, wired, mobile, unsure, verified}`. `unsure` means part of it used Wi-Fi or a route Windows chose, so `mobile` may not be all the phone data. `saved` is an estimate against the measured Ethernet speed. Application transfers have none of these.
 - `{"op":"previewDownload","ref":"…","url":"…"}` asks for a file's size. The answer appears as `preview: {ref, running, size?, ranged, error?}`. It carries the caller's `ref`, never the link. A new request replaces the previous one, and `{"op":"cancelPreview"}` withdraws it. With `goal: "ethernet"` the question itself uses Ethernet only; otherwise a phone is asked only when there is no Ethernet.
 - `ledger: {day, month}`, each `{total, downloads, tests, apps: [{name, bytes}], other}`: mobile data in bytes.
 - `{"op":"runLineCheck"}` starts a line check, reported as `lineCheck: {running, at, findings: [{ok, title, detail}]}`. Findings never contain addresses.
+
+- `test.note`: why a speed test value is missing or may be too low, for example because the server refused one line.
 
 The real engine, how it implements each capability, and its limits are described in [backend.md](backend.md).
 

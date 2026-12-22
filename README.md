@@ -18,9 +18,9 @@ Combine two internet connections on Windows, for example Ethernet plus a phone o
 |---|---|
 | **Direct downloads.** Paste an HTTP(S) link; one file is split across both lines and verified. | 3.4 GB Ubuntu ISO: **343.8 Mbps** on both lines vs 197.9 Mbps on Ethernet alone (**+74 %**), checksums verified |
 | **Steam** (opt-in). Steam's download servers are routed through LinkShift, so new Steam connections are spread over both lines. | Same Steam download: **294.2 Mbps** vs 225.7 Mbps on Ethernet alone (**+30 %**) |
-| **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | New in 0.2. Tested locally, not yet measured on real lines |
-| **Backup line.** Keep the phone for when Ethernet stops working. | New in 0.2. Tested locally |
-| **Receipts and phone data.** What each download used and saved, and where this month's phone data went. | New in 0.2. Tested locally |
+| **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | 3.4 GB file, one run each: *Ethernet only* 146 s and no phone data, *Fastest* 77 s and 1.6 GB, *Finish within 97 s* 92 s and 0.9 GB. Phone data was first underestimated and is now shown as a range, see [measurements](docs/backend.md#live-test-of-goals-and-backup-line-2026-12-22) |
+| **Backup line.** Keep the phone for when Ethernet stops working. | No phone data while Ethernet worked; took over when Ethernet was turned off in LinkShift. Not yet tested by pulling the cable |
+| **Receipts and phone data.** What each download used and saved, and where this month's phone data went. | Receipts count downloaded data only; the phone's interface counted about 7 % more |
 | **Data budgets.** A daily or monthly limit per line, so a phone plan is not used up. | Stops using the line within about 2 MB of a 20 MB budget |
 | **Command line.** `get` for scriptable, resumable downloads; `compare` for a fair A/B report on your own lines. | See [backend/README.md](backend/README.md) |
 

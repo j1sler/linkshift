@@ -1302,6 +1302,8 @@ struct PathRt {
     /// The line that probed the file; its mismatches mean the file changed.
     origin: bool,
     born: Instant,
+    /// A speed limit applied at some point.
+    limited: AtomicBool,
     bytes: AtomicU64,
     rate: Mutex<(u64, Instant, f64)>,
     workers: AtomicUsize,
@@ -1335,7 +1337,12 @@ impl PathRt {
     fn learn(&self, alone: bool) {
         let (secs, bytes) = (self.born.elapsed().as_secs_f64(), self.bytes.load(Relaxed));
         if secs >= 5.0 && bytes >= 8 << 20 {
-            self.path.rt.observe(bytes as f64 * 8.0 / 1e6 / secs, alone);
+            self.path.rt.observe(
+                bytes as f64 * 8.0 / 1e6 / secs,
+                secs,
+                alone,
+                self.limited.load(Relaxed),
+            );
         }
     }
 }
@@ -1406,6 +1413,7 @@ async fn coordinate(
             path: p,
             origin,
             born: Instant::now(),
+            limited: AtomicBool::new(false),
             bytes: AtomicU64::new(0),
             rate: Mutex::new((0, Instant::now(), 0.0)),
             workers: AtomicUsize::new(s.conns),
@@ -1431,6 +1439,9 @@ async fn coordinate(
             break Ok(());
         }
         for (rt, _) in running.values() {
+            if rt.path.rt.limiter.mbps() > 0.0 {
+                rt.limited.store(true, Relaxed);
+            }
             let b = rt.bytes.load(Relaxed);
             let mut r = rt.rate.lock().unwrap();
             let dt = r.1.elapsed().as_secs_f64();
