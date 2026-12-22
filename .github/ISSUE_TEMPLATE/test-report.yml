@@ -83,7 +83,7 @@ body:
   - type: textarea
     id: report
     attributes:
-      label: Report from `compare`, or your receipts
+      label: Comparison report or receipts
       description: Paste the contents of `linkshift-report.md`. It contains no links, addresses or file paths. For the 0.2 goals, add the time and phone data the dialog promised, what the receipt said, and what your phone counted.
   - type: checkboxes
     id: privacy
