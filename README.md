@@ -2,9 +2,15 @@
 
 Combine two internet connections on Windows, for example Ethernet plus a phone on USB tethering, to download faster. It is free and local: no VPN server, no subscription, no driver, no admin rights.
 
-> **Status: prototype (0.1.0).** Windows 10/11 x64 only. Tested on one machine with Ethernet plus an iPhone over USB. Expect rough edges.
+<p align="center">
+  <img src="docs/preview/Hero.gif" width="100%" alt="LinkShift downloading an Ubuntu ISO: 198 Mbps on Ethernet alone, then 344 Mbps after Start boost adds the iPhone">
+  <br>
+  <b>198 Mbps → 344 Mbps (+74%)</b>
+  <br>
+  <sub>Sped-up demo recording. Speeds are from a <a href="docs/backend.md">measured 3.4 GB download</a> on Ethernet plus an iPhone; yours will vary.</sub>
+</p>
 
-![LinkShift dashboard](docs/preview/Dashboard.png)
+> **Status: prototype (0.1.0).** Windows 10/11 x64 only. Tested on one machine with Ethernet plus an iPhone over USB. Expect rough edges.
 
 ## What works
 

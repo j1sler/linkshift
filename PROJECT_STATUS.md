@@ -179,3 +179,11 @@ Still not run: torrent, browsers through the proxy, IPv6.
    - Stop the engine and check that the proxy is back at its baseline.
    - Restart Steam if a download stalls.
    - Note the Steam depot and region.
+
+## README hero recording (2026-12-22)
+
+- **Status:** Done.
+- **Change:** `docs/preview/Hero.gif` (1680×962, 10.7 s loop, 3.5 s final hold, 1.3 MB) replaces the dashboard screenshot in the README, directly below the description, with the caption 198 → 344 Mbps (+74%). `docs/preview/Hero.png` is the final frame. `tools/hero/` regenerates both. App code is unchanged.
+- **Data:** scripted demo data, with "Demo mode" visible. Totals match the documented `compare` means (197.9 and 343.8 Mbps); the 172.4 / 171.4 split is illustrative, based on "about 50/50".
+- **Evidence:** decoded GIF frames checked by eye; `npm.cmd test` 7 passed, 5 skipped, 0 failed; `npm.cmd run check` passed. Rendering on GitHub itself is not checked yet.
+- **Next:** check the README on GitHub. Later, replace it with a live recording.
