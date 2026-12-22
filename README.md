@@ -96,6 +96,7 @@ Live tests with real lines are manual; see [tests/live/README.md](tests/live/REA
 - [docs/protocol.md](docs/protocol.md): UI to engine protocol
 - [backend/README.md](backend/README.md): engine build, CLI (`get`, `compare`, `report`, `bench`)
 - [docs/release.md](docs/release.md): portable package
+- [CONTRIBUTING.md](CONTRIBUTING.md): **test LinkShift on your own lines** and report the result, or contribute code
 - [docs/community-goals.md](docs/community-goals.md): what the project aims for, and how testing and contributions help
 - [CHANGELOG.md](CHANGELOG.md)
 

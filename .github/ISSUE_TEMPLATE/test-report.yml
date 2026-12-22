@@ -1,0 +1,94 @@
+name: Test result
+description: You tried LinkShift on your own lines. Slower and "no difference" count too.
+title: "Test: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing. The [guide for testers](https://github.com/j1sler/linkshift/blob/main/CONTRIBUTING.md) explains the tests and how much mobile data they use.
+
+        **This issue will be public.** Please don't post IP addresses, file paths or download links that contain a token.
+  - type: dropdown
+    id: version
+    attributes:
+      label: Version
+      options:
+        - 0.1.0 (download)
+        - 0.2.0 (built from source)
+        - Other (say which one under "What happened")
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      options:
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+  - type: input
+    id: line1
+    attributes:
+      label: Line 1
+      description: Type of connection, how the PC is connected, and roughly how fast it is.
+      placeholder: "Cable internet over Ethernet, about 200 Mbps"
+    validations:
+      required: true
+  - type: input
+    id: line2
+    attributes:
+      label: Line 2
+      description: Phone model, network, how it is connected, and roughly how fast it is.
+      placeholder: "Pixel 8 on 5G over USB, about 150 Mbps"
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Same provider for both lines?
+      options:
+        - "No"
+        - "Yes"
+        - "Not sure"
+    validations:
+      required: true
+  - type: dropdown
+    id: vpn
+    attributes:
+      label: Was a VPN active?
+      options:
+        - "No"
+        - "Yes"
+        - "Not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+      placeholder: "Test 1 with the large file, twice"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report from `compare`, or your receipts
+      description: Paste the contents of `linkshift-report.md`. It contains no links, addresses or file paths. For the 0.2 goals, add the time and phone data the dialog promised, what the receipt said, and what your phone counted.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you send
+      options:
+        - label: I checked that this contains no IP addresses, private links or file paths.
+          required: true
