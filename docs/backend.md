@@ -104,6 +104,8 @@ Second run, same evening, with the estimates as a range. The phone was slower th
 - **Finish within used less than estimated.** Ethernet kept its full speed while the phone helped, and the estimate assumes that both lines slow each other down by a tenth.
 - **Total phone data:** 2.25 GB.
 
+A third run was stopped during its last download. Until then: *Ethernet only* 142 s, *Fastest* 86 s with 1.44 GB on the receipt (range 1.23 to 2.56 GB). All runs, the automated tests and the reviews are listed in [releases/0.2.0-tests-and-reviews.md](releases/0.2.0-tests-and-reviews.md).
+
 **The same iPhone as a Wi-Fi hotspot** (one run each, checksums ok): *Ethernet only* took 117.1 s with nothing over the hotspot, *Fastest* 73.2 s with 1.32 GB over it. At that time LinkShift did not know that this Wi-Fi was a phone, so the receipt could not name the data. That led to the recognition described under [Phones over Wi-Fi](#phones-over-wi-fi-02).
 
 ### App balancing proxy

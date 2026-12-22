@@ -14,7 +14,7 @@ body:
       label: Version
       options:
         - 0.1.0 (download)
-        - 0.2.0 (built from source)
+        - 0.2.0
         - Other (say which one under "What happened")
     validations:
       required: true

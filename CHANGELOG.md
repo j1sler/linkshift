@@ -21,12 +21,11 @@
 **Fixed**
 - **The speed test failed for everyone** with "could not download any data", most likely in 0.1.0 as well: Cloudflare's test server now refuses requests of 100 MB or more. LinkShift asks for less, and says so if a server refuses, also when only one line is refused.
 - The speed test could measure nothing on gigabit Ethernet, because its data limit was reached during the warm-up. The limit is now 1 GB per phase on Ethernet, and still 100 MB on a phone or Wi-Fi.
-
 - App rules stopped working for a program that was updated while it ran, until it was restarted. Steam then showed up as "steam.exe.old", and a rule such as *Ethernet only* was ignored. The same applied to qBittorrent's own VPN binding.
 
 **Fixed before release**
 
-An external review (GPT 6.2 Sol, read-only, two passes) and our own tests found these problems in the new 0.2 code. None of them shipped in 0.1.
+Read-only reviews by a second AI model (GPT 6.2 Sol) and our own tests found these problems in the new 0.2 code, before release. The [full record](docs/releases/0.2.0-tests-and-reviews.md) lists every test, fix and review since 0.1.0.
 
 *Phone data that should not have been used*
 - *Ethernet only* could follow a link or redirect to a local address reached over the phone, and it accepted Wi-Fi, which may be a phone's hotspot. It now uses only Ethernet adapters, bound to their interface, for every request.
@@ -48,7 +47,13 @@ An external review (GPT 6.2 Sol, read-only, two passes) and our own tests found 
 - Phone data used just before closing the app was missing from the ledger.
 - Estimates assumed Ethernet when only one line can be used. They now follow the line Windows prefers, a line without internet, a VPN and the phone's minimum stay.
 
+- After a short speed test, phone data was announced far too low, and a slow server or a speed limit could make a wrong speed look confirmed. A range is shown until two long downloads agree.
+- "No phone data" was promised when a deadline, a backup phone or Wi-Fi could still use some.
+- A speed learned on one Wi-Fi network was used on the next, and Wi-Fi traffic from before it was a phone could count as phone data.
+
 *App*
+- While a Wi-Fi line became a phone, app connections and *Ethernet only* traffic could still be placed on it for a moment.
+- `linkshift compare` could hang over a phone's Wi-Fi hotspot.
 - **Check my lines** could stay on "Checking…" forever if a line stalled. Each line now gets at most 12 s.
 - An invalid number of minutes blocked the other goals, and its error message stayed after the number was corrected.
 - An older size check could replace the answer to a newer one.
@@ -58,7 +63,7 @@ An external review (GPT 6.2 Sol, read-only, two passes) and our own tests found 
 - Goals apply to downloads added in LinkShift, not to Steam or other apps.
 - *Finish within* is a best effort, not a promise. If Ethernet slows to a crawl near the end, the last few pieces already assigned to it can still delay the finish.
 - With *Ethernet only*, Windows may still look up host names over the phone (a few bytes).
-- Goals, receipts and the backup line were measured twice on one PC (docs/backend.md). In the first test *Fastest* used 1.6 GB of phone data instead of the announced 0.75 GB, because the short speed test missed the phone's full speed. The Add dialog now shows a range until two longer downloads have confirmed the speed, and in the second test the real use was inside it. It is a cautious estimate, not a limit: set a data budget if your plan is limited.
+- Goals, receipts and the backup line were measured in three runs on one PC, the last one incomplete (docs/backend.md). In the first test *Fastest* used 1.6 GB of phone data instead of the announced 0.75 GB, because the short speed test missed the phone's full speed. The Add dialog now shows a range until two longer downloads have confirmed the speed, and in both later runs the real use was inside it. It is a cautious estimate, not a limit: set a data budget if your plan is limited.
 - Receipts count downloaded data only. The phone's interface counted about 7 % more in our test.
 
 ## 0.1.0: first prototype

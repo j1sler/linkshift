@@ -18,7 +18,7 @@ Combine two internet connections on Windows, for example Ethernet plus a phone o
 |---|---|
 | **Direct downloads.** Paste an HTTP(S) link; one file is split across both lines and verified. | 3.4 GB Ubuntu ISO: **343.8 Mbps** on both lines vs 197.9 Mbps on Ethernet alone (**+74 %**), checksums verified |
 | **Steam** (opt-in). Steam's download servers are routed through LinkShift, so new Steam connections are spread over both lines. | Same Steam download: **294.2 Mbps** vs 225.7 Mbps on Ethernet alone (**+30 %**) |
-| **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | 3.4 GB file, two runs at different phone speeds: *Ethernet only* 146 and 119 s with no phone data, *Fastest* 77 and 94 s with 1.6 and 1.2 GB, *Finish within* on time both times with 0.9 and 0.6 GB. Phone data was first underestimated and is now shown as a range, see [measurements](docs/backend.md#live-test-of-goals-and-backup-line-2026-12-22) |
+| **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | 3.4 GB file, three runs on one PC: *Ethernet only* 146, 119 and 142 s with no phone data, *Fastest* 77, 94 and 86 s with 1.2 to 1.6 GB. *Finish within* was on time in both finished runs. Phone data was first underestimated and is now shown as a range, see [measurements](docs/backend.md#live-test-of-goals-and-backup-line-2026-12-22) |
 | **Backup line.** Keep the phone for when Ethernet stops working. | No phone data while Ethernet worked; took over when Ethernet was turned off in LinkShift. Not yet tested by pulling the cable |
 | **Receipts and phone data.** What each download used and saved, and where this month's phone data went. | Receipts count downloaded data only; the phone's interface counted about 7 % more |
 | **Data budgets.** A daily or monthly limit per line, so a phone plan is not used up. | Stops using the line within about 2 MB of a 20 MB budget |
@@ -96,6 +96,8 @@ Live tests with real lines are manual; see [tests/live/README.md](tests/live/REA
 - [docs/protocol.md](docs/protocol.md): UI to engine protocol
 - [backend/README.md](backend/README.md): engine build, CLI (`get`, `compare`, `report`, `bench`)
 - [docs/release.md](docs/release.md): portable package
+- [Tests, fixes and reviews for 0.2.0](docs/releases/0.2.0-tests-and-reviews.md): the full record, including what failed and what is untested
+- [SECURITY.md](SECURITY.md): how to report a security problem, and what LinkShift does and does not protect
 - [CONTRIBUTING.md](CONTRIBUTING.md): **test LinkShift on your own lines** and report the result, or contribute code
 - [docs/community-goals.md](docs/community-goals.md): what the project aims for, and how testing and contributions help
 - [CHANGELOG.md](CHANGELOG.md)

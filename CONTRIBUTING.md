@@ -47,7 +47,7 @@ Any large file works, if its server allows byte ranges. Leave out `--sha256` if 
 
 ## Test 2: the 0.2 features (about 20 minutes)
 
-There is no 0.2 download yet, so [build it from source](README.md#build-from-source) first. Then switch to **Settings → Backend mode → Local engine**.
+You need version 0.2.0 or newer from [Releases](https://github.com/j1sler/linkshift/releases). If it is not there yet, [build it from source](README.md#build-from-source). Then switch to **Settings → Backend mode → Local engine**.
 
 1. **Lines.** On **Connections**, press **Check my lines**. Is the explanation right for your setup?
 2. **Speed.** Press **Run speed test**. It uses mobile data, at most about 400 MB.
@@ -81,7 +81,7 @@ Issues are public. Before you post:
 
 ### Security problems
 
-Don't put details in a public issue. Open one that only says you found a security problem, and we'll arrange a private way to share it.
+Don't put details in a public issue. [SECURITY.md](SECURITY.md) explains how to report them privately.
 
 ## If something goes wrong
 
