@@ -133,7 +133,7 @@ const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
   }
   await new Promise((r) => setTimeout(r, 800));
   const st = JSON.parse(
-    fs.readFileSync(join(engineHome, "state.json"), "utf8"),
+    fs.readFileSync(join(engineHome, "state-2.json"), "utf8"),
   );
   assert.equal(st.clean, true, "engine shut down cleanly with the app");
   console.log("Engine recorded a clean shutdown");

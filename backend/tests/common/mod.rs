@@ -20,6 +20,12 @@ pub struct Behavior {
     pub gzip_on_partial: bool,
     pub bad_range: bool,
     pub reject_peer: Option<IpAddr>,
+    /// Accepts this peer's requests but never answers.
+    pub silent_peer: Option<IpAddr>,
+    /// Sends this peer the headers but never the body.
+    pub stuck_peer: Option<IpAddr>,
+    /// Stops for good after this many body bytes of a response.
+    pub stall_after: Option<usize>,
     pub alt_content_peer: Option<IpAddr>,
     pub drop_every: usize,
     pub fail_first: usize,
@@ -41,7 +47,18 @@ pub struct Fixture {
     size: usize,
 }
 
+/// Generating large files is slow in debug builds, so each is made once.
 pub fn content(size: usize, version: u64) -> Vec<u8> {
+    static MADE: Mutex<Option<HashMap<(usize, u64), Vec<u8>>>> = Mutex::new(None);
+    MADE.lock()
+        .unwrap()
+        .get_or_insert_default()
+        .entry((size, version))
+        .or_insert_with(|| generate(size, version))
+        .clone()
+}
+
+fn generate(size: usize, version: u64) -> Vec<u8> {
     let mut x: u64 = 0x9E3779B97F4A7C15 ^ version.wrapping_mul(0xA24BAED4963EE407);
     (0..size)
         .map(|_| {
@@ -159,6 +176,9 @@ async fn serve(
                 .await?;
             continue;
         }
+        if b.silent_peer == Some(peer.ip()) {
+            std::future::pending::<()>().await;
+        }
         if b.reject_peer == Some(peer.ip()) {
             s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 .await?;
@@ -226,6 +246,13 @@ async fn serve(
             body.len()
         );
         s.write_all(resp.as_bytes()).await?;
+        if b.stuck_peer == Some(peer.ip()) && !body.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        if let Some(n) = b.stall_after.filter(|n| *n < body.len()) {
+            s.write_all(&body[..n]).await?;
+            std::future::pending::<()>().await;
+        }
         let drop_now = b.drop_every > 0 && n % b.drop_every == 0 && body.len() > 1024;
         let limit = if drop_now { body.len() / 2 } else { body.len() };
         for chunk in body[..limit].chunks(16 * 1024) {

@@ -1,10 +1,13 @@
 //! Protocol v1 engine: one ordered command loop, a one-second sampler and
 //! asynchronous workers (downloads, proxy, speed test) that report back.
-use crate::adapters::{LineRouter, Lines, Notes, View};
+use crate::adapters::{Line, LineRouter, Lines, Notes, View};
+use crate::check::{self, Facts, LineFact, LineState};
 use crate::download::{Ctx, Manager};
+use crate::ledger::Day;
 use crate::net::NetPath;
 use crate::protocol::*;
 use crate::proxy::{self, Proxy, ProxyCtx};
+use crate::report;
 use crate::speedtest;
 use crate::store::Store;
 use crate::sysproxy;
@@ -26,6 +29,12 @@ pub const CAPS: [&str; 6] = [
     "limits",
     "speedTest",
 ];
+/// Optional extensions of protocol v1 this engine supports.
+pub const FEATURES: [&str; 4] = ["goals", "backup", "ledger", "lineCheck"];
+/// A normal line must work this long before a backup line's tunnels close.
+const BACKUP_RELEASE: Duration = Duration::from_secs(10);
+/// Save the ledger once this much mobile data is unsaved.
+const LEDGER_SAVE: u64 = 1_000_000;
 const LOCKED: &str = "Another LinkShift engine is already running. Close it, then press Retry.";
 
 fn now_ms() -> f64 {
@@ -35,6 +44,8 @@ fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Latest ping per line: source address, reply time and when it finished.
+type Pings = Arc<Mutex<HashMap<String, (Ipv4Addr, Option<f64>, Instant)>>>;
 type TestTask = JoinHandle<Result<(f64, f64, f64), String>>;
 
 pub struct Engine {
@@ -51,7 +62,7 @@ pub struct Engine {
     view: Arc<RwLock<View>>,
     rules: Arc<RwLock<Vec<Rule>>>,
     notes: Notes,
-    latency: Arc<Mutex<HashMap<String, Option<f64>>>>,
+    latency: Pings,
     ping_targets: Arc<Mutex<Vec<(String, Ipv4Addr)>>>,
     pub mgr: Arc<Manager>,
     proxy_ctx: Arc<ProxyCtx>,
@@ -64,12 +75,21 @@ pub struct Engine {
     scan_error: bool,
     /// Lines currently over their data budget (to act once per crossing).
     over_budget: std::collections::HashSet<String>,
+    /// Backup lines on standby, since when, and whether tunnels were closed.
+    standby: HashMap<String, (Instant, bool)>,
+    /// Per line: traffic, download and test bytes already in the ledger.
+    booked: HashMap<String, (u64, u64, u64)>,
+    unsaved_mobile: u64,
+    /// Request number and answer. Only the latest request may publish.
+    preview: Arc<Mutex<(u64, Option<Preview>)>>,
+    /// Interface Windows uses for internet traffic.
+    preferred: Option<u32>,
+    preview_task: Option<JoinHandle<()>>,
+    line_check: Arc<Mutex<Option<LineCheck>>>,
+    check_task: Option<JoinHandle<()>>,
 }
 
-fn spawn_pinger(
-    targets: Arc<Mutex<Vec<(String, Ipv4Addr)>>>,
-    latency: Arc<Mutex<HashMap<String, Option<f64>>>>,
-) {
+fn spawn_pinger(targets: Arc<Mutex<Vec<(String, Ipv4Addr)>>>, latency: Pings) {
     let spec = std::env::var("LINKSHIFT_LATENCY_TARGETS").unwrap_or_default();
     if spec.trim().eq_ignore_ascii_case("off") {
         return;
@@ -92,7 +112,8 @@ fn spawn_pinger(
                         break;
                     }
                 }
-                latency.lock().unwrap().insert(id, r);
+                let done = (src, r, Instant::now());
+                latency.lock().unwrap().insert(id, done);
             }
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -183,6 +204,14 @@ impl Engine {
             last_save: Instant::now(),
             scan_error: false,
             over_budget: Default::default(),
+            standby: HashMap::new(),
+            booked: HashMap::new(),
+            unsaved_mobile: 0,
+            preview: Arc::default(),
+            preferred: None,
+            preview_task: None,
+            line_check: Arc::default(),
+            check_task: None,
         };
         e.sample();
         e
@@ -201,10 +230,63 @@ impl Engine {
         self.store.data.rules = Some(self.rules.read().unwrap().clone());
         let _ = self.store.save();
         self.last_save = Instant::now();
+        self.unsaved_mobile = 0;
+    }
+
+    /// Closes tunnels that moved to a backup line once a normal line has been
+    /// working again for a while, so long-lived connections do not keep using
+    /// mobile data. Applications reconnect on the normal line.
+    fn release_backups(&mut self) {
+        let view = self.view.read().unwrap().clone();
+        for l in &self.lines.list {
+            if !view.standby(&l.id) {
+                self.standby.remove(&l.id);
+                continue;
+            }
+            let s = self
+                .standby
+                .entry(l.id.clone())
+                .or_insert((Instant::now(), false));
+            if !s.1 && s.0.elapsed() >= BACKUP_RELEASE {
+                s.1 = true;
+                l.rt.cut_auto_tunnels();
+            }
+        }
+    }
+
+    /// Mobile payload since the last call: downloads, tests and proxied apps.
+    fn mobile_payload(&mut self) -> Day {
+        let mut day = Day::default();
+        for l in self.lines.list.iter().filter(|l| l.role == Role::Mobile) {
+            let b = self.booked.entry(l.id.clone()).or_default();
+            let (d, t) = (l.rt.downloads.load(Relaxed), l.rt.tests.load(Relaxed));
+            day.downloads += d.saturating_sub(b.1);
+            day.tests += t.saturating_sub(b.2);
+            (b.1, b.2) = (d, t);
+        }
+        for (name, n) in self.proxy_ctx.take_mobile() {
+            *day.apps.entry(name).or_default() += n;
+        }
+        day
+    }
+
+    /// Adds that payload and the interface traffic since the last sample to
+    /// the ledger. Both belong to the day on which the sample ends.
+    fn book_mobile(&mut self, mut day: Day) {
+        for l in self.lines.list.iter().filter(|l| l.role == Role::Mobile) {
+            let b = self.booked.entry(l.id.clone()).or_default();
+            day.total += l.traffic.saturating_sub(b.0);
+            b.0 = l.traffic;
+        }
+        self.unsaved_mobile += day.total;
+        self.store.data.ledger.add(win::local_date(), &day);
     }
 
     /// One-second sampling: adapters, rates, latency, history, jobs.
     pub fn sample(&mut self) {
+        // Payload first, interface counters second: the parts of the ledger
+        // can then never be ahead of its total.
+        let payload = self.mobile_payload();
         match win::scan() {
             Ok(raws) => {
                 self.scan_error = false;
@@ -216,14 +298,15 @@ impl Engine {
             }
             Err(_) => self.scan_error = true,
         }
+        self.preferred = win::best_interface(Ipv4Addr::new(1, 1, 1, 1).into());
         {
             let lat = self.latency.lock().unwrap();
             for l in self.lines.list.iter_mut() {
-                l.latency = if l.connected {
-                    lat.get(&l.id).copied().flatten()
-                } else {
-                    None
-                };
+                l.set_ping(
+                    lat.get(&l.id)
+                        .filter(|p| Some(p.0) == l.v4)
+                        .map(|p| (p.1, p.2)),
+                );
             }
         }
         *self.ping_targets.lock().unwrap() = self
@@ -252,13 +335,16 @@ impl Engine {
         self.poll_test();
         // Auto-stop boost when no line remains, as the UI expects.
         self.update_view();
+        self.release_backups();
+        self.book_mobile(payload);
         if let Some(j) = self.proxy_ctx.discovery_json() {
             let _ = std::fs::write(self.store.home.join("discovery.json"), j);
         }
         let budgets = self.lines.list.iter().any(|l| l.budget.bytes > 0);
         if self.mgr.take_dirty()
             || (self.mgr.active_count() > 0 && self.last_save.elapsed() > Duration::from_secs(10))
-            || (budgets && self.last_save.elapsed() > Duration::from_secs(30))
+            || ((budgets || self.unsaved_mobile > LEDGER_SAVE)
+                && self.last_save.elapsed() > Duration::from_secs(30))
         {
             self.save();
         }
@@ -311,11 +397,19 @@ impl Engine {
                     at: now_ms(),
                 });
                 for l in self.lines.list.iter_mut() {
-                    if Some(&l.id) == wired_id.as_ref() {
-                        l.tested = w;
-                    }
-                    if Some(&l.id) == mobile_id.as_ref() {
-                        l.tested = m;
+                    let measured = if Some(&l.id) == wired_id.as_ref() {
+                        w
+                    } else if Some(&l.id) == mobile_id.as_ref() {
+                        m
+                    } else {
+                        continue;
+                    };
+                    l.tested = measured;
+                    // A limited line shows its limit, not what it can do.
+                    if measured > 0.0 && l.limit == 0.0 {
+                        l.rt.set_measured(measured);
+                    } else {
+                        l.rt.observe(measured, false);
                     }
                 }
             }
@@ -363,6 +457,18 @@ impl Engine {
             if !self.lines.list.iter().any(|l| l.usable()) {
                 return Some("No usable line. Connect Ethernet or the iPhone and enable it under Connections.".into());
             }
+            let view = self.view.read().unwrap();
+            if let Some(l) = self.lines.list.iter().find(|l| {
+                l.backup
+                    && l.usable()
+                    && !view.standby(&l.id)
+                    && self.lines.list.iter().any(|n| !n.backup && n.enabled)
+            }) {
+                return Some(format!(
+                    "No other line works, so LinkShift is using the backup line {}.",
+                    l.name
+                ));
+            }
             if let Some(l) = self.lines.list.iter().find(|l| l.enabled && !l.connected) {
                 return Some(format!(
                     "{} is offline. Transfers continue on the remaining line.",
@@ -403,9 +509,13 @@ impl Engine {
         if self.proxy.is_some() {
             jobs.extend(self.proxy_ctx.jobs());
         }
+        let mut adapters = self.lines.snapshot();
+        for (a, l) in adapters.iter_mut().zip(&self.lines.list) {
+            a.preferred = Some(l.connected && Some(l.if_index) == self.preferred);
+        }
         Snapshot {
             active: self.active,
-            adapters: self.lines.snapshot(),
+            adapters,
             jobs,
             rules: self.rules.read().unwrap().clone(),
             caps: if self.locked { vec![] } else { CAPS.to_vec() },
@@ -414,6 +524,14 @@ impl Engine {
             test: self.test,
             warning: self.warning(),
             system_proxy: (!self.locked).then(|| self.routing.state()),
+            features: if self.locked {
+                vec![]
+            } else {
+                FEATURES.to_vec()
+            },
+            preview: self.preview.lock().unwrap().1.clone(),
+            ledger: (!self.locked).then(|| self.store.data.ledger.view(win::local_date())),
+            line_check: self.line_check.lock().unwrap().clone(),
         }
     }
 
@@ -504,6 +622,7 @@ impl Engine {
                 limit,
                 budget,
                 period,
+                backup,
             } => {
                 let l = self
                     .lines
@@ -517,6 +636,9 @@ impl Engine {
                 if let Some(m) = limit {
                     l.limit = m;
                     l.rt.limiter.set_mbps(m);
+                }
+                if let Some(b) = backup {
+                    l.backup = b;
                 }
                 if budget.is_some() || period.is_some() {
                     l.set_budget(budget.unwrap_or(l.budget.bytes), period);
@@ -547,9 +669,60 @@ impl Engine {
                 }
                 self.save();
             }
-            Command::AddDownload { url, folder } => {
-                self.mgr.add(&url, &folder)?;
+            Command::AddDownload {
+                url,
+                folder,
+                goal,
+                deadline,
+            } => {
+                self.mgr.add_with(&url, &folder, goal, deadline)?;
                 self.save();
+            }
+            Command::PreviewDownload {
+                reference,
+                url,
+                ethernet,
+            } => {
+                let mut p = Preview {
+                    reference,
+                    running: true,
+                    ..Default::default()
+                };
+                let number = self.replace_preview(Some(p.clone()));
+                let (mgr, slot) = (self.mgr.clone(), self.preview.clone());
+                let changed = self.changed.clone();
+                self.preview_task = Some(tokio::spawn(async move {
+                    let r = mgr.preview(&url, ethernet).await;
+                    p.running = false;
+                    match r {
+                        Ok((size, ranged)) => {
+                            p.size = size.map(|s| s as f64);
+                            p.ranged = ranged;
+                        }
+                        Err(e) => p.error = Some(e),
+                    }
+                    {
+                        let mut slot = slot.lock().unwrap();
+                        if slot.0 == number {
+                            slot.1 = Some(p);
+                        }
+                    }
+                    changed.notify_one();
+                }));
+            }
+            Command::CancelPreview => {
+                self.replace_preview(None);
+            }
+            Command::RunLineCheck => {
+                if self.check_task.as_ref().is_some_and(|t| !t.is_finished()) {
+                    return Err("A line check is already running".into());
+                }
+                *self.line_check.lock().unwrap() = Some(LineCheck {
+                    running: true,
+                    at: now_ms(),
+                    findings: vec![],
+                });
+                self.check_task = Some(self.check_lines());
             }
             Command::ControlDownload { id, action } => {
                 if id.starts_with("proxy-") {
@@ -625,6 +798,55 @@ impl Engine {
         Ok(())
     }
 
+    /// Stops the current preview, if any, and returns the new request number.
+    fn replace_preview(&mut self, p: Option<Preview>) -> u64 {
+        if let Some(t) = self.preview_task.take() {
+            t.abort();
+        }
+        let mut slot = self.preview.lock().unwrap();
+        slot.0 += 1;
+        slot.1 = p;
+        slot.0
+    }
+
+    /// Asks every usable line for its public address and explains the result.
+    fn check_lines(&self) -> JoinHandle<()> {
+        let dest: std::net::IpAddr = Ipv4Addr::new(1, 1, 1, 1).into();
+        let view = self.view.read().unwrap().clone();
+        let mut facts = Facts {
+            lines: self.lines.list.iter().map(line_fact).collect(),
+            boost: self.active,
+            owns_route: view.owns_route(dest).is_some(),
+        };
+        let paths: Vec<Option<NetPath>> = self
+            .lines
+            .list
+            .iter()
+            .map(|l| {
+                let v = view.lines.iter().find(|v| v.id == l.id && v.usable)?;
+                v.path_for(dest)
+            })
+            .collect();
+        let (slot, changed) = (self.line_check.clone(), self.changed.clone());
+        tokio::spawn(async move {
+            for (l, p) in facts.lines.iter_mut().zip(paths) {
+                if let Some(p) = p {
+                    l.address = report::trace(&p)
+                        .await
+                        .ok()
+                        .map(|t| t.0)
+                        .filter(|ip| ip != "?");
+                }
+            }
+            *slot.lock().unwrap() = Some(LineCheck {
+                running: false,
+                at: now_ms(),
+                findings: check::explain(&facts),
+            });
+            changed.notify_one();
+        })
+    }
+
     pub async fn handle(&mut self, line: &str) -> Option<String> {
         match parse_request(line) {
             Err((Some(id), msg)) => Some(reply_error(&id, &msg)),
@@ -642,7 +864,19 @@ impl Engine {
         if let Some((t, ..)) = self.test_task.take() {
             t.abort();
         }
+        for t in [self.preview_task.take(), self.check_task.take()]
+            .into_iter()
+            .flatten()
+        {
+            t.abort();
+        }
         self.mgr.shutdown().await;
+        // Book what was used since the last sample.
+        let payload = self.mobile_payload();
+        if let Ok(raws) = win::scan() {
+            self.lines.refresh(&raws);
+        }
+        self.book_mobile(payload);
         if !self.locked {
             self.save();
             self.store.data.clean = true;
@@ -654,6 +888,26 @@ impl Engine {
 impl Default for Engine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn line_fact(l: &Line) -> LineFact {
+    LineFact {
+        name: l.name.clone(),
+        role: l.role,
+        state: if !l.connected {
+            LineState::Unplugged
+        } else if !l.enabled {
+            LineState::Disabled
+        } else if l.budget.exceeded() {
+            LineState::OverBudget
+        } else if l.usable() {
+            LineState::Usable
+        } else {
+            LineState::NoAddress
+        },
+        backup: l.backup,
+        address: None,
     }
 }
 

@@ -10,7 +10,7 @@ Combine two internet connections on Windows, for example Ethernet plus a phone o
   <sub>Sped-up demo recording. Speeds are from a <a href="docs/backend.md">measured 3.4 GB download</a> on Ethernet plus an iPhone; yours will vary.</sub>
 </p>
 
-> **Status: prototype (0.1.0).** Windows 10/11 x64 only. Tested on one machine with Ethernet plus an iPhone over USB. Expect rough edges.
+> **Status: prototype (0.2.0).** Windows 10/11 x64 only. Tested on one machine with Ethernet plus an iPhone over USB. Expect rough edges.
 
 ## What works
 
@@ -18,6 +18,9 @@ Combine two internet connections on Windows, for example Ethernet plus a phone o
 |---|---|
 | **Direct downloads.** Paste an HTTP(S) link; one file is split across both lines and verified. | 3.4 GB Ubuntu ISO: **343.8 Mbps** on both lines vs 197.9 Mbps on Ethernet alone (**+74 %**), checksums verified |
 | **Steam** (opt-in). Steam's download servers are routed through LinkShift, so new Steam connections are spread over both lines. | Same Steam download: **294.2 Mbps** vs 225.7 Mbps on Ethernet alone (**+30 %**) |
+| **Download goals.** See time and phone data before you start, then choose *Fastest*, *Finish within…* or *Ethernet only*. | New in 0.2. Tested locally, not yet measured on real lines |
+| **Backup line.** Keep the phone for when Ethernet stops working. | New in 0.2. Tested locally |
+| **Receipts and phone data.** What each download used and saved, and where this month's phone data went. | New in 0.2. Tested locally |
 | **Data budgets.** A daily or monthly limit per line, so a phone plan is not used up. | Stops using the line within about 2 MB of a 20 MB budget |
 | **Command line.** `get` for scriptable, resumable downloads; `compare` for a fair A/B report on your own lines. | See [backend/README.md](backend/README.md) |
 
@@ -42,7 +45,7 @@ General limits:
 
 ## Before you use it
 
-- **Mobile data plans and charges.** Check that your plan permits tethering or hotspot use and combining connections. Even "unlimited" plans can restrict these. Downloads use mobile data and may trigger throttling, extra charges or roaming fees. A data budget per line (Connections page) helps you stay within a limit.
+- **Mobile data plans and charges.** Check that your plan permits tethering or hotspot use and combining connections. Even "unlimited" plans can restrict these. Downloads use mobile data and may trigger throttling, extra charges or roaming fees. A data budget per line (Connections page) helps you stay within a limit, and Statistics shows what used the phone's data.
 - **Windows proxy settings.** The optional Steam routing temporarily changes the current user's Windows proxy setting while boost runs, and restores it automatically. If it is ever left behind, for example after a power cut:
   1. Start LinkShift once and close it again. It restores the saved setting at startup.
   2. Or run `linkshift.exe restore` from the `resources\backend` folder.
@@ -58,7 +61,7 @@ General limits:
 - **No admin rights, no drivers, no routing table changes.** Each connection is bound to a chosen line inside LinkShift.
 - **The proxy is loopback-only** (`127.0.0.1`) and accepts only apps running as your own Windows user. It runs while boost is on, never decrypts TLS, and refuses rather than reroutes when an app's pinned line is unavailable.
 - **Steam routing is off by default.** When enabled, it changes only the current user's proxy setting while boost runs, and only for Steam's download hosts. The original setting is saved first and restored on stop, on exit, by a watchdog if the engine is killed, and at the next start. It refuses to replace an existing proxy configuration.
-- **No telemetry.** Latency is measured with ICMP pings to 1.1.1.1 / 8.8.8.8. The speed test downloads from Cloudflare's speed test, and only when you start it.
+- **No telemetry.** Latency is measured with ICMP pings to 1.1.1.1 / 8.8.8.8. The speed test downloads from Cloudflare's speed test, and only when you start it. **Check my lines** contacts 1.1.1.1 once per line when you press it, compares the public addresses in memory, and never shows, saves or logs them. Entering a link in the Add dialog asks that server for the file size, over Ethernet if there is any.
 - **All state stays in your profile:** `%APPDATA%\LinkShift` and `%LOCALAPPDATA%\LinkShift\engine`. Download links in it are encrypted for your Windows user (DPAPI).
 
 ## Quick start
@@ -66,7 +69,7 @@ General limits:
 1. Download the portable zip from this project's Releases page, unzip it, and run **LinkShift.exe**. Windows may show a security warning because the prototype is unsigned (see above).
 2. Connect both lines, for example Ethernet plus a phone with USB tethering.
 3. The app starts in **Demo mode**, which is a simulation. Switch to the real engine under **Settings → Backend mode → Local engine**.
-4. On **Connections**, check that both lines are listed. Optionally set a data budget for the phone.
+4. On **Connections**, press **Check my lines**, then **Run speed test** once so LinkShift can estimate times (this uses mobile data). Optionally set a data budget for the phone, or mark it **Backup only**.
 5. Press **Start boost**, then add a download, or turn on **Applications → Route Steam downloads**. Restart Steam after turning that on.
 
 ## Build from source

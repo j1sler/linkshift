@@ -15,7 +15,7 @@
 | Limits | Per-line token bucket on engine traffic (downloads, proxy, speed test). Other applications are not throttled. |
 | Data budgets | Optional per line, per local day or month, set under Connections. **Counting:** from the interface's received plus sent bytes while the engine runs, which is closer to carrier billing than payload alone. Usage is saved, so restarts keep the count. **At the budget:** the line becomes unusable for downloads, new proxy connections and speed tests. Its proxy tunnels close at once, and a warning names the line and when it resets. **Limits:** the line stays enabled, and traffic from other apps and from Windows itself is counted but not stopped. Downloads are capped ahead of the once-per-second sample: each line may receive at most the budget left, measured in payload. Measured overshoot on a real iPhone with a 20 MB budget: 2.0–2.4 MB, from protocol overhead and other traffic. Before this change it was 12–21 MB. |
 | Command line | `get` (headless resumable downloads) and `compare` (fair A/B report). See backend/README.md. |
-| State | `%LOCALAPPDATA%\LinkShift\engine\state.json` holds the live rules, line toggles and limits, and resumable jobs. A held `engine.lock` blocks a second engine. A `clean` flag detects crashes: after one, jobs come back paused with their progress kept, and a warning is shown. |
+| State | `%LOCALAPPDATA%\LinkShift\engine\state-2.json` holds the live rules, line toggles and limits, and resumable jobs. A held `engine.lock` blocks a second engine. A `clean` flag detects crashes: after one, jobs come back paused with their progress kept, and a warning is shown. Version 0.1 used `state.json`; 0.2 reads it once and then leaves it alone, because 0.1 would drop the settings it does not know. |
 
 ### Download manager
 
@@ -42,6 +42,29 @@
 8. **Control and privacy.** Pause, resume, cancel and retry work. Progress is synced to disk every 5 s and on stop. URLs stay in the engine state file only. Messages never contain URLs, queries or full paths.
 
 When boost is off, a download uses the primary line only. When boost is on, it uses every enabled, connected line. Downloads from LAN, loopback, link-local, CGNAT (Tailscale) and ULA addresses always follow Windows routing. If a VPN or another virtual adapter owns the route to a server, LinkShift leaves it on that route.
+
+### Goals, receipts and estimates (0.2)
+
+- **Fastest** uses every line boost allows. **Ethernet only** uses Ethernet adapters regardless of boost, for every request of the download including the size check. It never uses a phone line, Wi-Fi (which may be a phone's hotspot) or Windows routing: without Ethernet it waits, then fails with that reason. Local addresses are allowed only when Windows reaches them over that Ethernet line. It cannot see what is behind the cable, such as a mobile router, and Windows looks up host names over whichever line it prefers.
+- **Finish within** starts on Ethernet. Every 0.4 s it compares the time left with the time Ethernet alone would need at its current speed. The phone joins when that is over 98 % of the time left and leaves again under 93 %, with a minimum stay so it does not flap. If the time can't be met, or nothing arrives for 5 s, the job is marked late and all lines keep working. If a line does not answer the first request within 6 s, the next one is tried. Without boost, only Windows' line is used, as for any download.
+- **Line speed** comes from the speed test. Downloads of at least 5 s and 8 MiB also teach it: a faster result is taken over at once, a slower one only if the line was not shared, and then gradually. It is saved per line.
+- **Estimates** (`shared/estimate.ts`) use those speeds. For two lines they assume 90 % of the sum, which matches the `compare` run (343.8 of 379.1 Mbps). An unmeasured line gives "Not measured yet", never a guess. When only one line can be used, the estimate follows the one Windows prefers for IPv4.
+- **Receipts** count payload per kind of line and active time, across pauses and restarts. DNS lookups go through Windows and are not counted. If any part used Wi-Fi or a route Windows chose (LAN, VPN), the receipt does not claim "no phone data". Downloads started by 0.1 get no receipt.
+- **Limit:** a line that slows to a crawl near the end still finishes the pieces already assigned to it (at most 512 KiB per connection), which can delay the last moments.
+
+### Backup lines (0.2)
+
+If the backup line is the only one that can reach an address (for example over IPv6) while a normal line works, the connection is refused instead of leaving the choice to Windows.
+
+A backup line gets new downloads and automatic app connections only when no other enabled line works. "Works" means connected, with an address, within its budget, and online. A line counts as offline after 15 s without a ping reply, but only if it answered before and receives under 5 Mbps, so networks that block pings are never misjudged. When a normal line has worked again for 10 s, automatic tunnels on the backup line close so apps reconnect. Apps pinned to that line by a rule keep using it. **System default** apps, proxied apps while boost is off, local addresses and all traffic outside LinkShift follow Windows and can still use it.
+
+### Phone data ledger (0.2)
+
+Totals come from the mobile interfaces' counters (received plus sent) while the engine runs. LinkShift downloads, speed tests and proxied apps are subtracted; the rest is "Other apps and overhead". Up to 40 days are kept in `state-2.json`: dates, byte counts and app names, no links, file names or addresses.
+
+### Line check (0.2)
+
+Runs only on request. Each usable line asks `https://one.one.one.one/cdn-cgi/trace` for its public address. Equal addresses give "appear to share one internet connection", because two lines from one provider can look the same. Each line gets at most 12 s. Addresses stay in memory and are never part of a finding.
 
 ### App balancing proxy
 

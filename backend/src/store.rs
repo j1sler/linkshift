@@ -25,7 +25,16 @@ pub struct Stored {
     /// User opted in to routing launcher hosts through the Windows proxy.
     #[serde(default)]
     pub system_proxy: bool,
+    /// Mobile data per day, by what used it.
+    #[serde(default)]
+    pub ledger: crate::ledger::Ledger,
 }
+
+/// 0.1 rewrites `state.json` without the fields it does not know, which would
+/// turn an Ethernet-only job into an ordinary one and forget backup lines. So
+/// 0.2 keeps its own file and only reads the old one once, to take it over.
+const STATE: &str = "state-2.json";
+const STATE_V1: &str = "state.json";
 
 pub struct Store {
     pub home: PathBuf,
@@ -67,12 +76,15 @@ impl Store {
         let _ = fs::create_dir_all(&home);
         let lock = lock(&home);
         let locked = lock.is_err();
-        let path = home.join("state.json");
+        let mut path = home.join(STATE);
+        if !path.exists() && home.join(STATE_V1).exists() {
+            path = home.join(STATE_V1);
+        }
         let (data, existed, reset) = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
                 Ok(d) => (d, true, false),
                 Err(_) => {
-                    let _ = fs::rename(&path, home.join("state.json.unreadable"));
+                    let _ = fs::rename(&path, home.join("state-2.json.unreadable"));
                     (Stored::default(), false, true)
                 }
             },
@@ -102,8 +114,8 @@ impl Store {
         if self._lock.is_none() {
             return Ok(()); // another engine owns the state
         }
-        let path = self.home.join("state.json");
-        let tmp = self.home.join("state.json.tmp");
+        let path = self.home.join(STATE);
+        let tmp = self.home.join("state-2.json.tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(&self.data)?)?;
         fs::rename(&tmp, &path)
     }

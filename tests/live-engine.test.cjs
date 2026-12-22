@@ -187,6 +187,118 @@ test(
   },
 );
 
+test(
+  "previews a link, applies a goal and reports a receipt",
+  { skip },
+  async () => {
+    const srv = await server();
+    const dir = fs.mkdtempSync(join(os.tmpdir(), "lc-goal-"));
+    const h = home();
+    const { engine } = start(h);
+    try {
+      const s = await engine.send({ op: "getStatus" });
+      assert.deepEqual(s.features, ["goals", "backup", "ledger", "lineCheck"]);
+      // 0.1 shells reject capability names they do not know.
+      const known = ["boost", "downloads", "rules", "adapters", "limits"];
+      assert.deepEqual(s.caps, [...known, "speedTest"]);
+      assert.ok(s.ledger.day.total >= 0 && s.ledger.month.other >= 0);
+      const url = `http://127.0.0.1:${srv.address().port}/token-abc.bin`;
+      const asked = await engine.send({
+        op: "previewDownload",
+        ref: "p1",
+        url,
+      });
+      assert.equal(asked.preview.ref, "p1");
+      const seen = await until(async () => {
+        const { preview } = await engine.send({ op: "getStatus" });
+        return !preview.running && preview;
+      });
+      assert.deepEqual(seen, {
+        ref: "p1",
+        running: false,
+        size: DATA.length,
+        ranged: true,
+      });
+      assert.deepEqual(fs.readdirSync(dir), [], "nothing saved");
+      // The latest request wins, even when a ref is used twice.
+      const gone = "http://127.0.0.1:9/x.bin";
+      await engine.send({ op: "previewDownload", ref: "p2", url: gone });
+      await engine.send({ op: "previewDownload", ref: "p2", url });
+      const again = await until(async () => {
+        const { preview } = await engine.send({ op: "getStatus" });
+        return !preview.running && preview;
+      });
+      assert.equal(again.size, DATA.length);
+      const none = await engine.send({ op: "cancelPreview" });
+      assert.equal(none.preview, undefined);
+      const deadline = Date.now() + 60000;
+      const add = { op: "addDownload", url, folder: dir };
+      await engine.send({ ...add, goal: "deadline", deadline });
+      await assert.rejects(
+        engine.send({ ...add, goal: "deadline" }),
+        /should be finished/,
+      );
+      const job = await until(async () => {
+        const { jobs } = await engine.send({ op: "getStatus" });
+        return jobs[0].status === "Completed" && jobs[0];
+      });
+      assert.equal(job.goal, "deadline");
+      assert.equal(job.deadline, deadline);
+      assert.equal(job.late, false);
+      assert.equal(job.receipt.mobile, 0, "loopback uses no line");
+      assert.equal(job.receipt.verified, false);
+      const line = s.adapters[0];
+      if (line) {
+        const on = await engine.send({
+          op: "setAdapter",
+          id: line.id,
+          backup: true,
+        });
+        assert.equal(on.adapters.find((a) => a.id === line.id).backup, true);
+      }
+      const state = fs.readFileSync(join(h, "state-2.json"), "utf8");
+      const ledger = JSON.stringify(JSON.parse(state).ledger);
+      assert.ok(!ledger.includes("token-abc"), "no names in the ledger");
+    } finally {
+      engine.close();
+      srv.close();
+    }
+  },
+);
+
+test(
+  "takes over 0.1 state once and never writes to its file",
+  { skip },
+  async () => {
+    const h = home();
+    const rule = { name: "Steam", path: "steam.exe", route: "5G only" };
+    const old = JSON.stringify({ rules: [rule], clean: true });
+    fs.writeFileSync(join(h, "state.json"), old);
+    const { engine } = start(h);
+    try {
+      const s = await engine.send({ op: "getStatus" });
+      assert.deepEqual(s.rules, [rule]);
+      const path = "steam.exe";
+      await engine.send({
+        op: "setAppRule",
+        rule: { ...rule, path },
+        remove: true,
+      });
+    } finally {
+      engine.close();
+    }
+    await sleep(800);
+    assert.equal(fs.readFileSync(join(h, "state.json"), "utf8"), old);
+    const again = start(h).engine;
+    try {
+      const s = await again.send({ op: "getStatus" });
+      assert.deepEqual(s.rules, [], "0.2 uses its own file from then on");
+    } finally {
+      again.close();
+    }
+  },
+);
+
 function raw(h) {
   env(h);
   const child = spawn(exe, [], { stdio: ["pipe", "pipe", "ignore"] });
@@ -230,7 +342,7 @@ test(
     await new Promise((r) => child.once("exit", r));
     assert.ok(Date.now() - t < 2500, "exits before the shell's kill timeout");
     assert.equal(
-      JSON.parse(fs.readFileSync(join(h, "state.json"))).clean,
+      JSON.parse(fs.readFileSync(join(h, "state-2.json"))).clean,
       true,
     );
   },

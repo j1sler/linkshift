@@ -81,6 +81,7 @@ pub async fn phase(
                         let n = d.len() as u64;
                         p.rt.limiter.take(d.len()).await;
                         p.rt.rx.fetch_add(n, Relaxed);
+                        p.rt.tests.fetch_add(n, Relaxed);
                         if per_line.fetch_add(n, Relaxed) + n >= cap || p.rt.capped() {
                             break;
                         }

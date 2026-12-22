@@ -1,3 +1,19 @@
+# Roadmap
+
+## Next (2026-12-22)
+
+Goals, backup lines, receipts, the phone data ledger and the line check are built in 0.2 (see [backend.md](backend.md)). They came from comparing Speedify, net-merge, MultiPath, dispatch and download managers. net-merge combines every app but needs admin rights and a virtual adapter, and one file does not get faster. LinkShift keeps to its strengths: single large files, no admin rights, and control over phone data.
+
+Candidates, each needing approval first:
+
+1. **Send to LinkShift** browser extension, with a bypass key and a minimum size. Needs store accounts and a decision on login cookies.
+2. **Ping guard:** when Ethernet ping climbs during a game or call, move download pieces to the phone. Needs live tuning.
+3. Batch links, a schedule and sleep when done.
+4. Several mirrors for one file.
+5. A mini window with live speeds.
+
+Not planned: a system-wide virtual adapter, own bonding servers, torrents and video grabbing.
+
 # Feature proposals (2026-12-20)
 
 ## Where things stand

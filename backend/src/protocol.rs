@@ -48,6 +48,101 @@ pub struct Adapter {
     pub budget_period: Option<Period>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<f64>,
+    /// Optional extension: use this line only when no other line works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<bool>,
+    /// Optional extension: measured speed in Mbps, absent until measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Optional extension: Wi-Fi, which "Ethernet only" does not use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<bool>,
+    /// Optional extension: false when the line lost its internet access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online: Option<bool>,
+    /// Optional extension: Windows sends internet traffic over this line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred: Option<bool>,
+}
+
+/// What a download should optimise for.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Goal {
+    /// Every line boost allows.
+    #[default]
+    Fastest,
+    /// Mobile lines only while the others would miss the deadline.
+    Deadline,
+    /// Never a mobile line, even if no other line is left.
+    Ethernet,
+}
+
+/// What a finished download used. Payload bytes, active time.
+#[derive(Serialize, Clone, Copy, Debug)]
+pub struct Receipt {
+    pub secs: f64,
+    /// Estimated seconds saved against the measured Ethernet speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<f64>,
+    pub wired: f64,
+    pub mobile: f64,
+    /// Part of it went over Wi-Fi or a route Windows chose (LAN, VPN), so
+    /// `mobile` may not be all the phone data.
+    pub unsure: bool,
+    /// A published or supplied SHA-256 matched.
+    pub verified: bool,
+}
+
+/// Size of a link, asked for before a download is added. Carries the
+/// caller's `ref`, never the link.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Preview {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// The server allows byte ranges, so several lines can share the file.
+    pub ranged: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct AppUse {
+    pub name: String,
+    pub bytes: f64,
+}
+
+/// Mobile data in one period, by what used it.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub total: f64,
+    pub downloads: f64,
+    pub tests: f64,
+    pub apps: Vec<AppUse>,
+    pub other: f64,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct LedgerView {
+    pub day: Usage,
+    pub month: Usage,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub ok: bool,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct LineCheck {
+    pub running: bool,
+    pub at: f64,
+    pub findings: Vec<Finding>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -80,6 +175,16 @@ pub struct Job {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub controllable: bool,
+    /// Optional extensions, absent for application transfers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<f64>,
+    /// The deadline was missed, or will be at the current speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Receipt>,
 }
 
 #[derive(Serialize, Clone, Copy, Debug)]
@@ -122,6 +227,15 @@ pub struct Snapshot {
     pub warning: Option<String>,
     #[serde(rename = "systemProxy", skip_serializing_if = "Option::is_none")]
     pub system_proxy: Option<SystemProxy>,
+    /// Optional features beyond `caps`. Kept apart because older shells reject
+    /// a snapshot with a capability name they do not know.
+    pub features: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<LedgerView>,
+    #[serde(rename = "lineCheck", skip_serializing_if = "Option::is_none")]
+    pub line_check: Option<LineCheck>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,11 +265,23 @@ pub enum Command {
         /// Data budget in bytes; 0 removes it.
         budget: Option<u64>,
         period: Option<Period>,
+        backup: Option<bool>,
     },
     AddDownload {
         url: String,
         folder: String,
+        goal: Goal,
+        /// Unix milliseconds, only with `Goal::Deadline`.
+        deadline: Option<u64>,
     },
+    PreviewDownload {
+        reference: String,
+        url: String,
+        /// Never ask over a phone, not even when nothing else is left.
+        ethernet: bool,
+    },
+    CancelPreview,
+    RunLineCheck,
     ControlDownload {
         id: String,
         action: Action,
@@ -304,6 +430,7 @@ pub fn parse_request(line: &str) -> Result<(String, Command), (Option<String>, S
                 limit,
                 budget,
                 period,
+                backup: opt_bool(&v, "backup").map_err(|e| fail(&e))?,
             }
         }
         "addDownload" => {
@@ -311,11 +438,40 @@ pub fn parse_request(line: &str) -> Result<(String, Command), (Option<String>, S
             if !valid_download_url(url) {
                 return Err(fail("Enter an HTTP or HTTPS link without credentials"));
             }
+            let goal = match v.get("goal") {
+                None | Some(Value::Null) => Goal::Fastest,
+                Some(g) => serde_json::from_value(g.clone()).map_err(|_| fail("Invalid goal"))?,
+            };
+            let deadline = match goal {
+                Goal::Deadline => Some(
+                    v.get("deadline")
+                        .and_then(Value::as_f64)
+                        .filter(|d| (1.0..=1e15).contains(d))
+                        .ok_or_else(|| fail("Choose when the download should be finished"))?
+                        as u64,
+                ),
+                _ => None,
+            };
             Command::AddDownload {
                 url: url.to_string(),
                 folder: key(&v, "folder").map_err(|e| fail(&e))?,
+                goal,
+                deadline,
             }
         }
+        "previewDownload" => {
+            let url = v.get("url").and_then(Value::as_str).unwrap_or("");
+            if !valid_download_url(url) {
+                return Err(fail("Enter an HTTP or HTTPS link without credentials"));
+            }
+            Command::PreviewDownload {
+                reference: key(&v, "ref").map_err(|e| fail(&e))?,
+                url: url.to_string(),
+                ethernet: v.get("goal").and_then(Value::as_str) == Some("ethernet"),
+            }
+        }
+        "cancelPreview" => Command::CancelPreview,
+        "runLineCheck" => Command::RunLineCheck,
         "controlDownload" => Command::ControlDownload {
             id: target(&v).map_err(|e| fail(&e))?,
             action: match v.get("action").and_then(Value::as_str) {
@@ -428,8 +584,26 @@ mod tests {
                 limit: None,
                 budget: Some(5_000_000_000),
                 period: Some(Period::Month),
+                backup: None,
             }
         );
+        let add = |extra: &str| {
+            parse_request(&format!(
+                r#"{{"v":1,"id":"1","op":"addDownload","url":"https://x.org/a","folder":"d"{extra}}}"#
+            ))
+            .map(|(_, c)| c)
+        };
+        let goal_of = |c: Command| match c {
+            Command::AddDownload { goal, deadline, .. } => (goal, deadline),
+            _ => unreachable!(),
+        };
+        assert_eq!(goal_of(add("").unwrap()), (Goal::Fastest, None));
+        assert_eq!(
+            goal_of(add(r#","goal":"deadline","deadline":1797790000000"#).unwrap()),
+            (Goal::Deadline, Some(1_797_790_000_000))
+        );
+        assert!(add(r#","goal":"deadline""#).is_err(), "needs a time");
+        assert!(add(r#","goal":"cheapest""#).is_err());
         assert!(
             parse_request(r#"{"v":1,"id":"9","op":"setAdapter","target":"x","budget":-1}"#)
                 .is_err()

@@ -187,3 +187,26 @@ Still not run: torrent, browsers through the proxy, IPv6.
 - **Data:** scripted demo data, with "Demo mode" visible. Totals match the documented `compare` means (197.9 and 343.8 Mbps); the 172.4 / 171.4 split is illustrative, based on "about 50/50".
 - **Evidence:** decoded GIF frames checked by eye; `npm.cmd test` 7 passed, 5 skipped, 0 failed; `npm.cmd run check` passed. Rendering on GitHub itself is not checked yet.
 - **Next:** check the README on GitHub. Later, replace it with a live recording.
+
+### Hero published (2026-12-22)
+
+- **Status:** Done.
+- **Change:** hero recording pushed to `main`.
+- **Evidence:** commit `146f8a8`; the live GitHub README was opened in a browser, and the GIF loads at full resolution, plays, and shows its caption.
+- **Next:** replace the demo with a live recording when both lines are available.
+
+## 0.2.0: goals, backup line, receipts, line check (2026-12-22)
+
+- **Status:** Done and pushed to `main` at the owner's request. Not measured on real lines; that test follows later.
+- **Change:** download goals with estimates, backup-only lines, receipts, phone data ledger, "Check my lines", state in `state-2.json`. Details in CHANGELOG.md and docs/backend.md. Version 0.2.0 everywhere.
+- **Review (GPT 6.2 Sol, read-only, two passes):** 16 findings, all addressed. The second pass found none of high severity left; its practical points were fixed too. Accepted and documented:
+  - Windows may look up host names over the phone.
+  - Local addresses, and proxied apps while boost is off, follow Windows.
+  - Estimates use Windows' IPv4 preference.
+  - 0.1 and 0.2 share partial files.
+  - The last moments before shutdown can be missing from the ledger.
+- **Evidence:** `npm.cmd run engine:test` 89 passed; `npm.cmd test` 17 passed; `npm.cmd run check` and `check:live` passed. The line check on this PC reported correctly that no phone was connected. `npm.cmd run release` built `linkshift-0.2.0-win-x64.zip`, and its build-path check passed.
+- **Fixes documented:** 18 entries under "Fixed before release" in CHANGELOG.md. Text for the GitHub release: docs/releases/0.2.0.md.
+- **Flaky UI check, found and fixed:** the hidden test window draws about one frame per second, so clicks take about 2 s and sometimes passed the 4.5 s limit. The limit is now 20 s. The app itself is not affected.
+- **Not tested:** any goal, backup failover or receipt with a real iPhone (none was connected), Wi-Fi, IPv6, a live VPN. The packaged app was not started.
+- **Next:** with the iPhone connected and the owner's OK (uses several GB of mobile data), run one 3.4 GB download per goal and compare receipts with the interface counters. Then update the README. A GitHub release with the zip still needs the owner's OK.

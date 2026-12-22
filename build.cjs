@@ -10,6 +10,7 @@ async function run() {
       "electron/live.ts",
       "mock-engine/index.ts",
       "shared/protocol.ts",
+      "shared/estimate.ts",
     ],
     bundle: true,
     external: ["electron"],

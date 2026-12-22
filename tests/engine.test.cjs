@@ -7,6 +7,148 @@ const { live } = require(join(desktop, "electron/live"));
 const { command, packet, snapshot, prefs, mergeSettings } = require(
   join(desktop, "shared/protocol"),
 );
+const { estimate, situation } = require(join(desktop, "shared/estimate"));
+test("goal estimates match the documented benchmark and stay honest", () => {
+  const line = (role, speed, more) => ({
+    role,
+    speed,
+    enabled: true,
+    connected: true,
+    ...more,
+  });
+  // Runs an estimate for a set of lines, like the dialog does.
+  const est = (goal, d, bytes, within, ranged) =>
+    estimate(goal, situation(d, goal, ranged), bytes, within);
+  const at = (active, ...adapters) => ({ active, adapters });
+  const both = at(true, line("wired", 197.9), line("mobile", 181.2));
+  const size = 3.4e9;
+  const fast = est("fastest", both, size);
+  assert.ok(Math.abs(fast.secs - 79.7) < 1, "about 1 m 19 s: " + fast.secs);
+  assert.ok(Math.abs(fast.mobile / 1e9 - 1.63) < 0.05);
+  const eth = est("ethernet", both, size);
+  assert.ok(Math.abs(eth.secs - 137.4) < 1 && eth.mobile === 0);
+  const due = est("deadline", both, size, 100);
+  assert.ok(due.fits && due.secs <= 100 && due.secs > fast.secs);
+  assert.ok(due.mobile > 1e9 && due.mobile < fast.mobile * 0.85);
+  assert.equal(est("deadline", both, size, 300).mobile, 0);
+  const late = est("deadline", both, size, 40);
+  assert.ok(!late.fits && Math.abs(late.secs - fast.secs) < 0.01);
+  // More time never costs more phone data.
+  let last = Infinity;
+  for (let t = 60; t < 200; t += 5) {
+    const m = est("deadline", both, size, t).mobile;
+    assert.ok(m <= last + 1, `${t}s: ${m} > ${last}`);
+    last = m;
+  }
+  // Never guesses an unmeasured line; Ethernet alone can still be known.
+  const fresh = at(true, line("wired", 197.9), line("mobile", undefined));
+  assert.equal(est("fastest", fresh, size), "unmeasured");
+  assert.equal(est("ethernet", fresh, size).mobile, 0);
+  assert.equal(est("deadline", fresh, size, 300).mobile, 0);
+  assert.equal(est("deadline", fresh, size, 60), "unmeasured");
+  // Boost off, a backup phone or an empty budget: Ethernet carries it all.
+  const spent = { budget: 5, used: 5 };
+  for (const s of [
+    at(false, line("wired", 100), line("mobile", 100)),
+    at(true, line("wired", 100), line("mobile", 100, { backup: true })),
+    at(true, line("wired", 100), line("mobile", 100, spent)),
+  ])
+    assert.deepEqual(est("fastest", s, 1e9), {
+      secs: 80,
+      mobile: 0,
+      fits: true,
+    });
+  const phoneOnly = at(true, line("mobile", 100, { backup: true }));
+  assert.equal(est("fastest", phoneOnly, 1e9).mobile, 1e9);
+  assert.equal(est("ethernet", phoneOnly, 1e9), "unavailable");
+  // One line only: the one Windows really prefers, not a hopeful guess.
+  const prefers = (role) =>
+    at(
+      false,
+      line("wired", 100, { preferred: role === "wired" }),
+      line("mobile", 100, { preferred: role === "mobile" }),
+    );
+  assert.equal(est("fastest", prefers("wired"), 1e9).mobile, 0);
+  assert.equal(est("fastest", prefers("mobile"), 1e9).mobile, 1e9);
+  assert.equal(est("ethernet", prefers("mobile"), 1e9).mobile, 0);
+  const single = { ...prefers("mobile"), active: true };
+  assert.equal(est("fastest", single, 1e9, 0, false).mobile, 1e9);
+  assert.equal(est("deadline", single, 1e9, 999, false).mobile, 0);
+  assert.equal(est("fastest", prefers("neither"), 1e9), "unavailable", "VPN");
+  // Ethernet without internet: the backup phone takes over.
+  const dead = at(
+    true,
+    line("wired", 100, { online: false }),
+    line("mobile", 100, { backup: true }),
+  );
+  assert.equal(est("fastest", dead, 1e9).mobile, 1e9);
+  // Wi-Fi may be a hotspot, so "Ethernet only" does not count on it.
+  const wifi = at(true, line("wired", 100, { wifi: true }));
+  assert.equal(est("ethernet", wifi, 1e9), "unavailable");
+  assert.equal(est("fastest", wifi, 1e9).secs, 80);
+});
+test("demo goals, receipts, backup, ledger and line check", async () => {
+  const m = new Demo(1e6);
+  let t = 1e6;
+  const run = (n) => {
+    for (let i = 0; i < n; i++) m.sample((t += 1000));
+  };
+  for (const id of ["steam", "iso"])
+    await m.send({ op: "controlDownload", id, action: "cancel" });
+  const add = async (goal, deadline) => {
+    const url = "https://example.com/" + goal;
+    await m.send({ op: "addDownload", url, folder: "D", goal, deadline });
+    return m.state.jobs.at(-1);
+  };
+  const before = m.state.ledger.day.downloads;
+  const eth = await add("ethernet");
+  run(750);
+  assert.equal(eth.status, "Completed");
+  assert.equal(eth.receipt.mobile, 0);
+  assert.equal(eth.receipt.saved, undefined);
+  assert.equal(m.state.ledger.day.downloads, before);
+  const fast = await add("fastest");
+  run(400);
+  assert.ok(fast.receipt.saved > 60 && fast.receipt.mobile > 4e9);
+  const sum = fast.receipt.wired + fast.receipt.mobile;
+  assert.ok(Math.abs(sum - fast.size) < 1, "not more than the file");
+  const spent = m.state.ledger.day.downloads - before;
+  assert.ok(Math.abs(spent - fast.receipt.mobile) < 1, "ledger = receipt");
+  const due = await add("deadline", t + 420e3);
+  run(420);
+  assert.equal(due.status, "Completed");
+  assert.equal(due.late, false);
+  assert.ok(due.receipt.mobile > 0);
+  assert.ok(due.receipt.mobile < fast.receipt.mobile * 0.9);
+  await assert.rejects(add("deadline"), /when/);
+
+  await add("fastest");
+  await m.send({ op: "setAdapter", id: "demo-apple", backup: true });
+  run(1);
+  assert.equal(m.state.adapters[1].rate, 0, "backup waits");
+  await m.send({ op: "runLineCheck" });
+  run(2);
+  assert.match(m.state.lineCheck.findings[0].title, /backup/);
+  await m.send({ op: "setAdapter", id: "demo-intel", enabled: false });
+  run(1);
+  assert.ok(m.state.adapters[1].rate > 0, "backup takes over");
+  await m.send({ op: "previewDownload", ref: "r1", url: "https://x.org/a" });
+  assert.deepEqual([m.state.preview.ref, m.state.preview.size], ["r1", 8e9]);
+  await m.send({ op: "cancelPreview" });
+  assert.equal(m.state.preview, undefined);
+  assert.ok(snapshot.safeParse(m.state).success);
+});
+test("snapshots from engines without the 0.2 extensions still parse", () => {
+  const old = structuredClone(new Demo(1e6).state);
+  for (const k of ["features", "ledger"]) delete old[k];
+  for (const a of old.adapters)
+    for (const k of ["backup", "speed", "wifi", "online", "preferred"])
+      delete a[k];
+  for (const j of old.jobs) delete j.goal;
+  assert.ok(snapshot.safeParse(old).success);
+  // Newer engines may name features this shell does not know.
+  assert.ok(snapshot.safeParse({ ...old, features: ["future"] }).success);
+});
 test("deterministic history and bounded samples", () => {
   const m = new Demo(1000000);
   assert.deepEqual(m.state, new Demo(1000000).state);

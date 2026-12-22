@@ -4,7 +4,7 @@ use rustls::ClientConfig;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -32,6 +32,10 @@ impl Limiter {
     pub fn set_mbps(&self, mbps: f64) {
         self.rate
             .store((mbps * 125_000.0) as u64, Ordering::Relaxed);
+    }
+
+    pub fn mbps(&self) -> f64 {
+        self.rate.load(Ordering::Relaxed) as f64 / 125_000.0
     }
 
     /// Accounts for `n` received bytes and sleeps long enough to honour the rate.
@@ -66,11 +70,56 @@ pub struct LineRt {
     /// Downloads check it before every write, so they overshoot by at most
     /// one network frame per connection.
     pub cap: AtomicU64,
+    /// Parts of the engine's traffic, for the mobile data ledger.
+    pub downloads: AtomicU64,
+    pub tests: AtomicU64,
+    /// Wi-Fi may be a phone's hotspot, so it never counts as surely free of
+    /// mobile data.
+    pub wifi: AtomicBool,
+    /// Measured speed in Mbps as f64 bits (0 = never measured).
+    speed: AtomicU64,
     /// Cancelled to close every proxy tunnel on this line (budget reached).
     cut: Mutex<tokio_util::sync::CancellationToken>,
+    /// The same for tunnels that were placed here automatically, not by an
+    /// app rule that asks for this kind of line.
+    cut_auto: Mutex<tokio_util::sync::CancellationToken>,
 }
 
 impl LineRt {
+    /// Measured speed without this line's own limit; 0 = never measured.
+    pub fn measured(&self) -> f64 {
+        f64::from_bits(self.speed.load(Ordering::Relaxed))
+    }
+    pub fn set_measured(&self, mbps: f64) {
+        if mbps.is_finite() && mbps >= 0.0 {
+            self.speed.store(mbps.to_bits(), Ordering::Relaxed);
+        }
+    }
+    /// Speed to plan with: measured, but not above the user's limit.
+    pub fn speed(&self) -> Option<f64> {
+        let (m, limit) = (self.measured(), self.limiter.mbps());
+        (m > 0.0).then_some(if limit > 0.0 { m.min(limit) } else { m })
+    }
+    /// Learns from a real transfer. A slow server or a shared link says little
+    /// about the line, so only a transfer that had the line to itself can lower
+    /// the value, and only gradually.
+    pub fn observe(&self, mbps: f64, alone: bool) {
+        let old = self.measured();
+        if mbps > old {
+            self.set_measured(mbps);
+        } else if alone && self.limiter.mbps() == 0.0 {
+            self.set_measured(old * 0.8 + mbps * 0.2);
+        }
+    }
+    pub fn cut_auto_token(&self) -> tokio_util::sync::CancellationToken {
+        self.cut_auto.lock().unwrap().clone()
+    }
+    /// Closes the tunnels that only landed here automatically.
+    pub fn cut_auto_tunnels(&self) {
+        let mut t = self.cut_auto.lock().unwrap();
+        t.cancel();
+        *t = tokio_util::sync::CancellationToken::new();
+    }
     pub fn capped(&self) -> bool {
         let cap = self.cap.load(Ordering::Relaxed);
         cap > 0 && self.rx.load(Ordering::Relaxed) >= cap

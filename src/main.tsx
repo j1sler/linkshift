@@ -31,6 +31,7 @@ import {
   Download,
   Check,
   Signal,
+  Stethoscope,
   TriangleAlert,
   Radio,
   LucideIcon,
@@ -42,7 +43,10 @@ import type {
   Job,
   Prefs,
   Adapter,
+  Goal,
+  Usage,
 } from "../shared/protocol";
+import { estimate, situation, type Estimate } from "../shared/estimate";
 import { Series, Spark } from "./Chart";
 import { Mark, Background } from "./Background";
 import "@fontsource-variable/inter/index.css";
@@ -71,6 +75,13 @@ const duration = (s: number) =>
   s >= 3600
     ? Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
     : Math.floor(s / 60) + "m " + Math.floor(s % 60) + "s";
+const clock = (at: number) => {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : d.toLocaleDateString([], { weekday: "short" }) + " " + time;
+};
 type Send = (c: Command) => Promise<boolean>;
 type Save = (c: Partial<Prefs>) => Promise<boolean>;
 function IconButton({
@@ -308,6 +319,17 @@ function App() {
                 Add application
               </button>
             )}
+            {page === "Connections" && d?.features?.includes("lineCheck") && (
+              <button
+                className="pill glass"
+                disabled={d.lineCheck?.running}
+                title="Finds out why combining does or does not work. Contacts 1.1.1.1 once over each line."
+                onClick={() => send({ op: "runLineCheck" })}
+              >
+                <Stethoscope />
+                {d.lineCheck?.running ? "Checking…" : "Check my lines"}
+              </button>
+            )}
             {page === "Connections" && d && (
               <button
                 className="pill glass"
@@ -359,6 +381,7 @@ function App() {
       {adding && d && (
         <Add
           p={p}
+          d={d}
           send={send}
           save={save}
           close={() => add(false)}
@@ -548,6 +571,27 @@ function Content({
   if (page === "Connections")
     return (
       <>
+        {d.lineCheck && !d.lineCheck.running && (
+          <section className="paper rows">
+            <h2>
+              {p.mode === "demo" ? "Simulated line check" : "Line check"}{" "}
+              <small>{new Date(d.lineCheck.at).toLocaleTimeString()}</small>
+            </h2>
+            {d.lineCheck.findings.map((f) => (
+              <div className="finding" key={f.title}>
+                {f.ok ? (
+                  <Check size={18} />
+                ) : (
+                  <TriangleAlert size={18} className="warn" />
+                )}
+                <div>
+                  <strong>{f.title}</strong>
+                  <small>{f.detail}</small>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
         {d.adapters.map((a) => (
           <AdapterPanel
             key={a.id}
@@ -588,6 +632,7 @@ function Content({
           <h2>Bandwidth history</h2>
           <Series points={d.history} unit={p.unit} />
         </section>
+        {d.ledger && <Ledger ledger={d.ledger} demo={p.mode === "demo"} />}
         <section className="paper rows">
           {d.adapters.map((a) => (
             <Row key={a.id} title={a.name} sub={a.device}>
@@ -658,6 +703,7 @@ function Content({
                     : a.latency === null
                       ? "—"
                       : a.latency + " ms"}
+                {a.connected && a.enabled && a.backup && " · Backup"}
               </small>
               <Spark points={d.history} role={a.role} />
             </div>
@@ -698,6 +744,54 @@ function Steam() {
     </svg>
   );
 }
+function Ledger({
+  ledger,
+  demo,
+}: {
+  ledger: { day: Usage; month: Usage };
+  demo: boolean;
+}) {
+  const [span, set] = useState<"day" | "month">("day");
+  const u = ledger[span];
+  const rows: [string, number][] = [
+    ["LinkShift downloads", u.downloads],
+    ["Speed tests", u.tests],
+    ...u.apps.map((a): [string, number] => [a.name, a.bytes]),
+    ["Other apps and overhead", u.other],
+  ];
+  return (
+    <section className="paper rows">
+      <div className="section-title">
+        <h2>
+          Phone data <b className="total">{bytes(u.total)}</b>
+        </h2>
+        <div className="segment glass">
+          {(["day", "month"] as const).map((k) => (
+            <button key={k} aria-pressed={span === k} onClick={() => set(k)}>
+              {k === "day" ? "Today" : "This month"}
+            </button>
+          ))}
+        </div>
+      </div>
+      {rows
+        .filter(([, n]) => n > 0)
+        .map(([name, n]) => (
+          <div className="share" key={name}>
+            <span>{name}</span>
+            <div className="bar">
+              <i style={{ width: (n * 100) / u.total + "%" }} />
+            </div>
+            <b>{bytes(n)}</b>
+          </div>
+        ))}
+      <p className="hint">
+        {demo
+          ? "Simulated numbers. No mobile data is used in demo mode."
+          : "Counted while LinkShift runs. Your carrier's count can differ."}
+      </p>
+    </section>
+  );
+}
 function DownloadRow({
   j,
   rate,
@@ -718,6 +812,21 @@ function DownloadRow({
       : j.status === "Failed"
         ? "retry"
         : "resume";
+  const r = j.receipt;
+  const notes = [
+    active && j.rate
+      ? duration(Math.max(0, j.size - j.done) / (j.rate * 125000)) + " left"
+      : r
+        ? duration(r.secs)
+        : j.error || j.status,
+    r?.verified && "checksum verified",
+    !finished && j.goal === "ethernet" && "Ethernet only",
+    j.deadline &&
+      (r
+        ? j.late && "finished after " + clock(j.deadline)
+        : !finished &&
+          (j.late ? "will miss " : "finish by ") + clock(j.deadline)),
+  ].filter(Boolean);
   return (
     <div className="job">
       <div className={"tile " + (j.source === "Steam" ? "steam" : "archive")}>
@@ -725,12 +834,8 @@ function DownloadRow({
       </div>
       <div className="min-w-0">
         <strong title={j.name}>{j.name}</strong>
-        <small>
-          {j.source} ·{" "}
-          {active && j.rate
-            ? duration(Math.max(0, j.size - j.done) / (j.rate * 125000)) +
-              " left"
-            : j.error || j.status}
+        <small title={[j.source, ...notes].join(" · ")}>
+          {[j.source, ...notes].join(" · ")}
         </small>
       </div>
       <div className="progress-cell">
@@ -738,10 +843,32 @@ function DownloadRow({
           <i style={{ width: pct + "%" }} />
         </div>
         <div className="flex justify-between">
-          <small>
-            {bytes(j.done)} / {bytes(j.size)}
-          </small>
-          <small>{Math.floor(pct)}%</small>
+          {r ? (
+            <>
+              <small>
+                {bytes(j.size)}
+                {r.mobile > 0
+                  ? (r.unsure ? ", at least " : ", ") +
+                    bytes(r.mobile) +
+                    " phone data"
+                  : r.unsure
+                    ? ""
+                    : ", no phone data"}
+              </small>
+              {r.saved !== undefined && (
+                <small title="Compared with the measured speed of Ethernet alone">
+                  about {duration(r.saved)} saved
+                </small>
+              )}
+            </>
+          ) : (
+            <>
+              <small>
+                {bytes(j.done)} / {bytes(j.size)}
+              </small>
+              <small>{Math.floor(pct)}%</small>
+            </>
+          )}
         </div>
       </div>
       <div className="job-rate">{active ? rate : j.status}</div>
@@ -798,7 +925,15 @@ function AdapterPanel({
           <small>{a.device}</small>
         </div>
         <span className="status">
-          {!a.connected ? "Offline" : a.enabled ? "Enabled" : "Disabled"}
+          {!a.connected
+            ? "Offline"
+            : !a.enabled
+              ? "Disabled"
+              : a.online === false
+                ? "No internet"
+                : a.backup
+                  ? "Backup only"
+                  : "Enabled"}
         </span>
         <Toggle
           label={"Use " + a.name}
@@ -855,6 +990,19 @@ function AdapterPanel({
           </button>
         </Row>
       </form>
+      {a.backup !== undefined && (
+        <Row
+          title="Backup only"
+          sub="Use this line only when no other line works."
+        >
+          <Toggle
+            label={a.name + " backup only"}
+            on={a.backup}
+            disabled={!d.caps.includes("adapters")}
+            change={(backup) => send({ op: "setAdapter", id: a.id, backup })}
+          />
+        </Row>
+      )}
       {a.budget !== undefined && (
         <BudgetForm a={a} send={send} can={d.caps.includes("adapters")} />
       )}
@@ -1056,7 +1204,7 @@ function Settings({
           </div>
         )}
         <Row
-          title="LinkShift · 0.1.0"
+          title="LinkShift · 0.2.0"
           sub={"Protocol v1 · " + (d ? d.caps.join(", ") : "Offline")}
         >
           <button className="pill glass" onClick={() => api.window("exit")}>
@@ -1067,14 +1215,186 @@ function Settings({
     </>
   );
 }
+const valid = (link: string) => {
+  try {
+    const u = new URL(link);
+    return (
+      ["http:", "https:"].includes(u.protocol) && !u.username && !u.password
+    );
+  } catch {
+    return false;
+  }
+};
+const MINUTES = "Enter between 1 and 10080 minutes (one week).";
+const validMinutes = (m: string) => Number(m) >= 1 && Number(m) <= 10080;
+/** What each goal would cost for the link in the Add dialog. */
+function Goals({
+  d,
+  url,
+  send,
+  goal,
+  setGoal,
+  minutes,
+  setMinutes,
+}: {
+  d: Snapshot;
+  url: string;
+  send: Send;
+  goal: Goal;
+  setGoal: (g: Goal) => void;
+  minutes: string;
+  setMinutes: (m: string) => void;
+}) {
+  const [ref, setRef] = useState("");
+  const [known, setKnown] = useState<{
+    link: string;
+    size?: number;
+    ranged: boolean;
+  }>();
+  const link = url.trim();
+  const strict = goal === "ethernet";
+  // Ask for the size once typing stops. The question is withdrawn when the
+  // link changes, the dialog closes, or it may no longer use the phone.
+  useEffect(() => {
+    if (!valid(link) || known?.link === link) return;
+    let asked = false;
+    const t = setTimeout(() => {
+      asked = true;
+      const id = crypto.randomUUID();
+      setRef(id);
+      send({
+        op: "previewDownload",
+        ref: id,
+        url: link,
+        ...(strict ? { goal } : {}),
+      });
+    }, 600);
+    return () => {
+      clearTimeout(t);
+      setRef("");
+      if (asked) send({ op: "cancelPreview" });
+    };
+  }, [link, strict]);
+  const preview = ref && d.preview?.ref === ref ? d.preview : undefined;
+  useEffect(() => {
+    if (preview && !preview.running && !preview.error)
+      setKnown({ link, size: preview.size, ranged: preview.ranged });
+  }, [preview]);
+  const answer = known?.link === link ? known : undefined;
+  const size = answer?.size;
+  const cost = (g: Goal): Estimate | undefined =>
+    size === undefined || (g === "deadline" && !validMinutes(minutes))
+      ? undefined
+      : estimate(
+          g,
+          situation(d, g, answer!.ranged),
+          size,
+          Number(minutes) * 60,
+        );
+  const chosen = cost(goal);
+  const options: [Goal, React.ReactNode, string][] = [
+    ["fastest", "Fastest", "Every line boost allows"],
+    [
+      "deadline",
+      <>
+        Finish within
+        <input
+          type="number"
+          aria-label="Minutes until finished"
+          step="any"
+          value={minutes}
+          onFocus={() => setGoal("deadline")}
+          onChange={(e) => setMinutes(e.target.value)}
+        />
+        min
+      </>,
+      "Phone only while Ethernet is too slow",
+    ],
+    ["ethernet", "Ethernet only", "Never the phone or Wi-Fi"],
+  ];
+  const phone = d.adapters.find((a) => a.role === "mobile" && a.budget);
+  const left = phone && Math.max(0, phone.budget! - (phone.used ?? 0));
+  const hint = () => {
+    if (!valid(link)) return "";
+    if (!answer)
+      return preview?.error
+        ? "Could not check the size: " + preview.error
+        : "Checking the size…";
+    if (size === undefined)
+      return "The server does not tell the size, so time and data are unknown.";
+    if (!chosen) return MINUTES;
+    if (chosen === "unavailable")
+      return strict
+        ? "Ethernet is not connected or not enabled, or a VPN is active."
+        : "No line can be used, or a VPN is active.";
+    if (chosen === "unmeasured")
+      return "Run a speed test on Connections to see time and phone data.";
+    if (!answer.ranged) return "This server allows only one line per download.";
+    if (!chosen.fits)
+      return "Not possible at the measured speeds. All lines will be used.";
+    if (left !== undefined && chosen.mobile > left)
+      return "More than the " + bytes(left) + " left in the phone budget.";
+    if (!d.active && !strict)
+      return "Boost is off, so this uses one line until you start it.";
+    return "Estimates from the measured speed of your lines.";
+  };
+  return (
+    <fieldset className="goals">
+      <legend>Goal</legend>
+      {options.map(([g, title, sub]) => {
+        const c = cost(g);
+        return (
+          <label key={g} className="goal">
+            <input
+              type="radio"
+              name="goal"
+              aria-label={g === "deadline" ? "Finish in time" : String(title)}
+              checked={goal === g}
+              onChange={() => setGoal(g)}
+            />
+            <div className="grow min-w-0">
+              <strong>{title}</strong>
+              <small>{sub}</small>
+            </div>
+            {c && (
+              <div className="cost">
+                {typeof c === "string" ? (
+                  <small>
+                    {c === "unmeasured" ? "Not measured yet" : "Not available"}
+                  </small>
+                ) : (
+                  <>
+                    <b className={c.fits ? "" : "warn"}>
+                      about {duration(c.secs)}
+                    </b>
+                    <small>
+                      {c.mobile > 0
+                        ? bytes(c.mobile) + " phone data"
+                        : "no phone data"}
+                    </small>
+                  </>
+                )}
+              </div>
+            )}
+          </label>
+        );
+      })}
+      <p className="hint" aria-live="polite">
+        {hint()}
+      </p>
+    </fieldset>
+  );
+}
 function Add({
   p,
+  d,
   send,
   save,
   close,
   success,
 }: {
   p: Prefs;
+  d: Snapshot;
   send: Send;
   save: Save;
   close: () => void;
@@ -1082,31 +1402,49 @@ function Add({
 }) {
   const [url, set] = useState(""),
     [folder, change] = useState(p.folder),
+    [goal, setGoal] = useState<Goal>("fastest"),
+    [minutes, setMinutes] = useState("30"),
     [error, warn] = useState(""),
     [busy, wait] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  // An error disappears once its cause may be fixed.
+  useEffect(() => warn(""), [url, goal, minutes]);
   return (
     <dialog ref={dialog} className="glass" onCancel={close}>
       <form
+        noValidate
         onSubmit={async (e) => {
           e.preventDefault();
-          try {
-            const parsed = new URL(url);
-            if (
-              !["http:", "https:"].includes(parsed.protocol) ||
-              parsed.username ||
-              parsed.password
-            )
-              throw Error();
-          } catch {
+          if (!valid(url.trim())) {
             warn("Enter an HTTP or HTTPS link without embedded credentials.");
             return;
           }
+          const goals = d.features?.includes("goals");
+          if (goals && goal === "deadline" && !validMinutes(minutes)) {
+            warn(MINUTES);
+            return;
+          }
+          warn("");
           wait(true);
-          if (await send({ op: "addDownload", url: url.trim(), folder })) {
+          const choice = goals
+            ? {
+                goal,
+                ...(goal === "deadline"
+                  ? { deadline: Math.round(Date.now() + Number(minutes) * 6e4) }
+                  : {}),
+              }
+            : {};
+          if (
+            await send({
+              op: "addDownload",
+              url: url.trim(),
+              folder,
+              ...choice,
+            })
+          ) {
             if (p.folder !== folder) await save({ folder });
             success();
           } else warn("The engine could not add this download.");
@@ -1141,6 +1479,9 @@ function Add({
             />
           </div>
         </label>
+        {d.features?.includes("goals") && (
+          <Goals {...{ d, url, send, goal, setGoal, minutes, setMinutes }} />
+        )}
         {p.mode === "demo" && (
           <p>Demo mode simulates an 8 GB download. No file will be saved.</p>
         )}

@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.2.0: spend phone data wisely
+
+**Added**
+- **Download goals.** The Add dialog shows about how long a download takes and how much phone data it uses, for three choices:
+  - *Fastest*: every line boost allows, as before
+  - *Finish within…*: the phone helps only while Ethernet alone would miss the time
+  - *Ethernet only*: never uses the phone or Wi-Fi, and waits if Ethernet drops
+- **Backup only**, per line: the line is used only when no other line works, including when a cable is plugged in but its internet is gone.
+- **Receipts** on finished downloads: time, phone data, estimated time saved against Ethernet alone, and whether a checksum was verified.
+- **Phone data** on Statistics: today and this month, split into LinkShift downloads, speed tests, each app using the proxy, and everything else.
+- **Check my lines** on Connections: says in plain words why combining does or does not work, for example when the phone is on the same Wi-Fi.
+
+**Changed**
+- The engine keeps its state in `state-2.json`. It takes over the 0.1 state once and leaves that file unchanged, so going back to 0.1 is possible but shows the old state. Finish or cancel unfinished downloads first: both versions use the same partial files.
+- The engine remembers each line's measured speed between starts.
+- A download limited to one kind of line no longer falls back to Windows routing when that line has no address of the needed family.
+
+**Fixed before release**
+
+An external review (GPT 6.2 Sol, read-only, two passes) and our own tests found these problems in the new 0.2 code. None of them shipped in 0.1.
+
+*Phone data that should not have been used*
+- *Ethernet only* could follow a link or redirect to a local address reached over the phone, and it accepted Wi-Fi, which may be a phone's hotspot. It now uses only Ethernet adapters, bound to their interface, for every request.
+- The size check in the Add dialog could use the phone before *Ethernet only* was even started. It now asks over Ethernet when there is any, never uses the phone for *Ethernet only*, and is withdrawn when the link changes or the dialog closes.
+- If a backup phone was the only line with IPv6, Windows could be left to use it. Such connections are now refused.
+- An app connection still being set up while Ethernet came back could stay on the backup line. It now closes like the others.
+- An outdated ping reply could keep a dead line looking alive, so the backup never took over. Replies now count only when fresh and from the line's current address and connection.
+- Going back to 0.1 would have dropped goals and backup settings. 0.2 has its own state file.
+
+*Deadlines*
+- *Finish within* could spend its whole time on an Ethernet line that did not answer, or that stopped right after its first answer. It now moves on after 6 s.
+- The final check of a finished file could insist on that same silent line and start the download over. It now starts with the line that worked.
+- A stalled download was not marked late until its time had passed. It is now marked after 5 s without data, also on servers that allow only one connection.
+
+*Honest numbers*
+- Receipts could say "no phone data" when the route was chosen by Windows or was Wi-Fi. They no longer claim it then, and downloads started in 0.1 get no receipt.
+- Data that arrived over the phone but was already taken over by another line was not counted. It is now.
+- A save at the wrong moment could lose part of a download's time.
+- Phone data used just before closing the app was missing from the ledger.
+- Estimates assumed Ethernet when only one line can be used. They now follow the line Windows prefers, a line without internet, a VPN and the phone's minimum stay.
+
+*App*
+- **Check my lines** could stay on "Checking…" forever if a line stalled. Each line now gets at most 12 s.
+- An invalid number of minutes blocked the other goals, and its error message stayed after the number was corrected.
+- An older size check could replace the answer to a newer one.
+- The demo counted slightly more data than the file contains.
+
+**Known limitations**
+- Goals apply to downloads added in LinkShift, not to Steam or other apps.
+- *Finish within* is a best effort, not a promise. If Ethernet slows to a crawl near the end, the last few pieces already assigned to it can still delay the finish.
+- With *Ethernet only*, Windows may still look up host names over the phone (a few bytes).
+- Goals, receipts and backup lines are tested with local fixtures. Time and data on real lines have not been measured yet.
+
 ## 0.1.0: first prototype
 
 **Added**

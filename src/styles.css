@@ -763,6 +763,113 @@ dialog input {
   height: 43px;
   margin-top: 6px;
 }
+.goals {
+  margin: 17px 0;
+}
+.goals legend {
+  font-size: 13px;
+  font-weight: 540;
+  margin-bottom: 6px;
+}
+dialog .goal {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 6px;
+  padding: 9px 13px;
+  min-height: 56px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--glaze);
+  cursor: pointer;
+}
+.goal:has(input[type="radio"]:checked) {
+  border-color: var(--blue);
+}
+.goal:has(input[type="radio"]:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.goal input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  accent-color: #3183ff;
+  outline: none;
+}
+.goal strong {
+  font-size: 13px;
+  overflow: visible;
+}
+.goal input[type="number"] {
+  width: 62px;
+  height: 26px;
+  margin: 0 6px;
+  padding: 0 8px;
+  border-radius: 8px;
+}
+.cost {
+  text-align: right;
+  white-space: nowrap;
+}
+.cost b {
+  font-size: 13px;
+  font-weight: 560;
+}
+.warn {
+  color: #edaf60;
+}
+.goals .hint {
+  min-height: 21px;
+}
+.finding {
+  display: flex;
+  gap: 12px;
+  padding: 12px 0;
+}
+.finding + .finding {
+  border-top: 1px solid var(--edge);
+}
+.finding svg {
+  flex: none;
+  margin-top: 1px;
+}
+.finding svg:not(.warn) {
+  color: var(--mint);
+}
+.finding strong,
+.finding small {
+  white-space: normal;
+}
+.finding small {
+  line-height: 1.5;
+}
+.rows .section-title h2 {
+  border: 0;
+}
+.total {
+  font-weight: 560;
+  color: var(--purple);
+}
+.share {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) 2fr 90px;
+  gap: 15px;
+  align-items: center;
+  font-size: 13px;
+  padding: 7px 0;
+}
+.share .bar {
+  margin: 0;
+}
+.share .bar i {
+  background: var(--purple);
+}
+.share b {
+  font-weight: 550;
+  text-align: right;
+}
 dialog p[role="alert"] {
   color: #ff896f;
 }

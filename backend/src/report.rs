@@ -59,20 +59,39 @@ fn app_facts() -> Value {
     })
 }
 
-async fn public_ip(path: &NetPath) -> Value {
+/// Public address and Cloudflare location seen through `path`, plus the
+/// connection time in milliseconds. Gives up after 12 s in total.
+pub async fn trace(path: &NetPath) -> std::io::Result<(String, String, f64)> {
+    tokio::time::timeout(Duration::from_secs(12), trace_inner(path))
+        .await
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+}
+
+async fn trace_inner(path: &NetPath) -> std::io::Result<(String, String, f64)> {
     let addr = "1.1.1.1:443".parse().unwrap();
     let start = Instant::now();
-    let r = async {
-        let mut io = Io::open(path, addr, Some("one.one.one.one"), Duration::from_secs(8)).await?;
-        let ms = start.elapsed().as_secs_f64() * 1000.0;
-        io.write_all(b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: one.one.one.one\r\nConnection: close\r\n\r\n").await?;
-        let mut s = String::new();
-        io.read_to_string(&mut s).await.ok();
-        let field = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("?").to_string();
-        Ok::<Value, std::io::Error>(json!({ "publicIp": field("ip="), "colo": field("colo="), "connectAndTlsMs": ms.round() }))
+    let mut io = Io::open(path, addr, Some("one.one.one.one"), Duration::from_secs(8)).await?;
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    io.write_all(
+        b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: one.one.one.one\r\nConnection: close\r\n\r\n",
+    )
+    .await?;
+    let mut s = String::new();
+    io.take(16 * 1024).read_to_string(&mut s).await.ok();
+    let field = |k: &str| {
+        s.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .unwrap_or("?")
+            .to_string()
+    };
+    Ok((field("ip="), field("colo="), ms.round()))
+}
+
+async fn public_ip(path: &NetPath) -> Value {
+    match trace(path).await {
+        Ok((ip, colo, ms)) => json!({ "publicIp": ip, "colo": colo, "connectAndTlsMs": ms }),
+        Err(e) => json!({ "error": e.kind().to_string() }),
     }
-    .await;
-    r.unwrap_or_else(|e| json!({ "error": e.kind().to_string() }))
 }
 
 pub async fn report(args: &[String]) {

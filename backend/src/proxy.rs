@@ -32,6 +32,9 @@ pub struct AppStat {
     pub name: String,
     pub bytes: u64,
     pub active: usize,
+    /// Sent and received over mobile lines, and how much was reported.
+    mobile: u64,
+    mobile_taken: u64,
     last_bytes: u64,
     last_at: Option<Instant>,
     pub rate: f64,
@@ -102,6 +105,18 @@ impl ProxyCtx {
         *t = CancellationToken::new();
     }
 
+    /// Mobile data per application since the last call.
+    pub fn take_mobile(&self) -> Vec<(String, u64)> {
+        let mut out = vec![];
+        for a in self.apps.lock().unwrap().values_mut() {
+            if a.mobile > a.mobile_taken {
+                out.push((a.name.clone(), a.mobile - a.mobile_taken));
+                a.mobile_taken = a.mobile;
+            }
+        }
+        out
+    }
+
     /// Per-application proxied traffic, reported read-only.
     pub fn jobs(&self) -> Vec<Job> {
         let mut apps = self.apps.lock().unwrap();
@@ -130,6 +145,10 @@ impl ProxyCtx {
                     status: Status::Downloading,
                     error: None,
                     controllable: false,
+                    goal: None,
+                    deadline: None,
+                    late: None,
+                    receipt: None,
                 });
             }
         }
@@ -274,13 +293,19 @@ pub fn decide_with(view: &View, route: Route, dest: IpAddr, best: Option<u32>) -
         Route::MobileOnly => view
             .best_of(dest, Some(Role::Mobile))
             .map_or(Decision::Refuse, Decision::Line),
-        Route::Automatic => view
-            .best_of(dest, None)
-            .map_or(Decision::System, Decision::Line),
+        // Windows must not pick a line that was just left out.
+        Route::Automatic => match view.best_of(dest, None) {
+            Some(p) => Decision::Line(p),
+            None if owner.is_some_and(|o| view.standby(&o.id)) => Decision::Refuse,
+            None => Decision::System,
+        },
     }
 }
 
-struct TunnelGuard(Option<NetPath>);
+/// Counts a tunnel on its line, and holds the line's "leave the backup" token
+/// from the moment the line was chosen, so a connection that is still being
+/// set up cannot miss it.
+struct TunnelGuard(Option<NetPath>, CancellationToken);
 impl Drop for TunnelGuard {
     fn drop(&mut self) {
         if let Some(p) = &self.0 {
@@ -352,10 +377,15 @@ async fn connect_inner(
             Decision::System => NetPath::system(),
             Decision::Line(p) => p,
         };
+        let auto = match route {
+            // An app rule asked for this kind of line: it stays.
+            Some(Route::EthernetOnly | Route::MobileOnly) => CancellationToken::new(),
+            _ => path.rt.cut_auto_token(),
+        };
         if path.bound() {
             path.rt.tunnels.fetch_add(1, Relaxed);
         }
-        let guard = TunnelGuard(path.bound().then(|| path.clone()));
+        let guard = TunnelGuard(path.bound().then(|| path.clone()), auto);
         match net::tcp_connect(&path, addr, Duration::from_secs(10)).await {
             Ok(s) => return Ok((s, guard)),
             Err(e) => {
@@ -438,10 +468,14 @@ async fn handle(
     let res = if let Some(line) = guard.0.as_ref() {
         // Closes when boost ends or when this line is cut (budget reached).
         let cut = line.rt.cut_token();
+        // Tunnels that only landed on a backup line also close when a normal
+        // line works again.
+        let auto = &guard.1;
         tokio::select! {
             r = splice(&ctx, &key, client, upstream, &guard.0, prefix) => r,
             _ = epoch.cancelled() => Ok(()),
             _ = cut.cancelled() => Ok(()),
+            _ = auto.cancelled() => Ok(()),
         }
     } else {
         splice(&ctx, &key, client, upstream, &guard.0, prefix).await
@@ -740,6 +774,7 @@ async fn splice(
     let (mut ur, mut uw) = upstream.into_split();
     let start = Instant::now();
     let last = std::sync::atomic::AtomicU64::new(0);
+    let mobile = path.as_ref().is_some_and(|p| p.role == Some(Role::Mobile));
     let touch = || last.store(start.elapsed().as_secs(), Relaxed);
     let up = async {
         if !prefix.is_empty() {
@@ -753,6 +788,9 @@ async fn splice(
             }
             touch();
             uw.write_all(&buf[..n]).await?;
+            if mobile && let Some(a) = ctx.apps.lock().unwrap().get_mut(key) {
+                a.mobile += n as u64;
+            }
         }
         let _ = uw.shutdown().await;
         Ok::<(), io::Error>(())
@@ -780,6 +818,9 @@ async fn splice(
             cw.write_all(&buf[..n]).await?;
             if let Some(a) = ctx.apps.lock().unwrap().get_mut(key) {
                 a.bytes += n as u64;
+                if mobile {
+                    a.mobile += n as u64;
+                }
             }
         }
         let _ = cw.shutdown().await;
@@ -989,6 +1030,48 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaving_a_backup_line_keeps_apps_that_asked_for_it() {
+        let to = echo().await;
+        let view = Arc::new(RwLock::new(View {
+            active: true,
+            lines: vec![],
+        }));
+        let rules = Arc::new(RwLock::new(vec![]));
+        let ctx = ProxyCtx::new(view, rules.clone());
+        let p = Proxy::start(ctx.clone(), 0).await.unwrap();
+        let phone = NetPath {
+            key: "phone".into(),
+            role: Some(Role::Mobile),
+            local: Some("127.0.0.2".parse().unwrap()),
+            if_index: None,
+            rt: Arc::default(),
+        };
+        *ctx.force_line.write().unwrap() = Some(phone.clone());
+        let mut auto = tunnel(p.port, to).await;
+        let exe = std::env::current_exe().unwrap();
+        rules.write().unwrap().push(Rule {
+            name: "Pinned".into(),
+            path: exe.file_name().unwrap().to_string_lossy().into_owned(),
+            route: Route::MobileOnly,
+        });
+        let mut pinned = tunnel(p.port, to).await;
+        assert!(roundtrip(&mut auto).await && roundtrip(&mut pinned).await);
+        phone.rt.cut_auto_tunnels();
+        let mut buf = [0u8; 8];
+        let closed = tokio::time::timeout(Duration::from_secs(3), auto.read(&mut buf)).await;
+        assert!(matches!(closed, Ok(Ok(0)) | Ok(Err(_))), "automatic closed");
+        assert!(roundtrip(&mut pinned).await, "pinned tunnel kept");
+        // Mobile data per app, both directions, reported once.
+        let mut used = ctx.take_mobile();
+        used.sort();
+        assert_eq!(used.len(), 2);
+        assert_eq!(used[0], ("Pinned".into(), 16));
+        assert_eq!(used[1].1, 8);
+        assert!(ctx.take_mobile().is_empty());
+        p.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stopping_boost_closes_line_bound_tunnels_and_keeps_others() {
         let to = echo().await;
         let view = Arc::new(RwLock::new(View {
@@ -1045,6 +1128,8 @@ mod tests {
             capacity: 100.0,
             rate: 0.0,
             exhausted,
+            backup: false,
+            online: true,
         };
         let dest: IpAddr = "1.1.1.1".parse().unwrap();
         // The phone (if 7) owns the route and is over budget; Ethernet (if 3) is fine.
@@ -1062,6 +1147,23 @@ mod tests {
             decide_with(&v, Route::MobileOnly, dest, Some(7)),
             Decision::Refuse
         ));
+        // Only the backup phone has IPv6 and Windows would use it: refuse,
+        // instead of letting Windows go around the setting.
+        let mut phone = line(Role::Mobile, 7, false);
+        phone.v6 = Some("2001:db8::2".parse().unwrap());
+        phone.backup = true;
+        let held = View {
+            active: true,
+            lines: vec![line(Role::Wired, 3, false), phone],
+        };
+        let v6: IpAddr = "2606:4700::1111".parse().unwrap();
+        assert!(matches!(
+            decide_with(&held, Route::Automatic, v6, Some(7)),
+            Decision::Refuse
+        ));
+        assert!(
+            matches!(decide_with(&held, Route::MobileOnly, v6, Some(7)), Decision::Line(p) if p.key == "l7")
+        );
         // Only the exhausted phone left: refuse instead of letting Windows use it.
         let only = View {
             active: true,

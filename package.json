@@ -1,7 +1,7 @@
 {
   "name": "linkshift",
   "productName": "LinkShift",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Combine two internet connections on Windows for faster downloads",

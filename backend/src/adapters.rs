@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Substrings that mark virtual, tunnel or non-WAN adapters even if a driver
 /// claims to be hardware.
@@ -88,7 +88,18 @@ pub struct Known {
     pub limit: f64,
     #[serde(default)]
     pub budget: Budget,
+    #[serde(default)]
+    pub backup: bool,
+    /// Measured speed in Mbps (0 = never measured).
+    #[serde(default)]
+    pub speed: f64,
 }
+
+/// A line that used to answer pings counts as dead after this long without a
+/// reply. Lines that never answered (ICMP blocked) are never judged by it.
+const SILENT: Duration = Duration::from_secs(15);
+/// Receiving at least this much proves a line alive even if pings get lost.
+const ALIVE_MBPS: f64 = 5.0;
 
 /// Data budget of one line. Usage is counted from the interface's received
 /// and sent bytes while the engine runs, and resets when the local day or
@@ -142,6 +153,14 @@ pub struct Line {
     pub tested: f64,
     pub rt: Arc<LineRt>,
     pub budget: Budget,
+    /// Use only when no other line works.
+    pub backup: bool,
+    /// Received plus sent interface bytes since the engine started.
+    pub traffic: u64,
+    /// Last ping reply since the line connected.
+    pong: Option<Instant>,
+    /// When the current address was connected; older pings do not count.
+    since: Instant,
     last_octets: Option<u64>,
     last_out: Option<u64>,
     last_at: Instant,
@@ -156,6 +175,22 @@ impl Line {
             && self.connected
             && (self.v4.is_some() || self.v6.is_some())
             && !self.budget.exceeded()
+    }
+
+    /// Records the latest ping result: the reply time, if any, and when that
+    /// ping finished. None while this address has not been tried.
+    pub fn set_ping(&mut self, ping: Option<(Option<f64>, Instant)>) {
+        let ping = ping.filter(|p| self.connected && p.1 >= self.since);
+        self.latency = ping.and_then(|p| p.0);
+        if let Some((Some(_), at)) = ping {
+            self.pong = Some(at);
+        }
+    }
+
+    /// False when the line is plugged in but its internet access is gone.
+    pub fn online(&self) -> bool {
+        self.connected
+            && (self.rate >= ALIVE_MBPS || self.pong.is_none_or(|t| t.elapsed() < SILENT))
     }
 
     /// Sets or clears (0) the budget. Changing the period restarts the count.
@@ -198,11 +233,17 @@ impl Lines {
                 tested: 0.0,
                 rt: Arc::default(),
                 budget: k.budget.clone(),
+                backup: k.backup,
+                traffic: 0,
+                pong: None,
+                since: Instant::now(),
                 last_octets: None,
                 last_out: None,
                 last_at: Instant::now(),
             });
-            l.list.last().unwrap().rt.limiter.set_mbps(k.limit);
+            let rt = &l.list.last().unwrap().rt;
+            rt.limiter.set_mbps(k.limit);
+            rt.set_measured(k.speed);
         }
         l.sort();
         l
@@ -260,6 +301,10 @@ impl Lines {
                     tested: 0.0,
                     rt: Arc::default(),
                     budget: Budget::default(),
+                    backup: false,
+                    traffic: 0,
+                    pong: None,
+                    since: now,
                     last_octets: None,
                     last_out: None,
                     last_at: now,
@@ -288,6 +333,12 @@ impl Lines {
             {
                 changed = true;
             }
+            if l.v4 != v4 || l.connected != connected {
+                // Replies from another address say nothing about this one.
+                l.pong = None;
+                l.since = now;
+            }
+            l.rt.wifi.store(a.if_type == 71, Relaxed);
             l.name = name;
             l.device = a.description.clone();
             l.role = role;
@@ -311,6 +362,7 @@ impl Lines {
                         None => 0,
                     };
                     l.budget.used += delta + sent;
+                    l.traffic += delta + sent;
                     l.rate = if connected {
                         delta as f64 * 8.0 / 1e6 / dt
                     } else {
@@ -335,7 +387,8 @@ impl Lines {
             l.v4 = None;
             l.v6 = None;
             l.rate = 0.0;
-            l.latency = None;
+            l.set_ping(None);
+            l.pong = None;
             l.last_octets = None;
             l.last_out = None;
         }
@@ -358,6 +411,8 @@ impl Lines {
                         enabled: l.enabled,
                         limit: l.limit,
                         budget: l.budget.clone(),
+                        backup: l.backup,
+                        speed: (l.rt.measured() * 10.0).round() / 10.0,
                     },
                 )
             })
@@ -397,6 +452,11 @@ impl Lines {
                 budget: Some(l.budget.bytes as f64),
                 budget_period: Some(l.budget.period),
                 used: Some(l.budget.used as f64),
+                backup: Some(l.backup),
+                speed: l.rt.speed().map(|s| (s * 10.0).round() / 10.0),
+                wifi: Some(l.rt.wifi.load(Relaxed)),
+                online: Some(l.online()),
+                preferred: None,
             })
             .collect()
     }
@@ -419,6 +479,8 @@ impl Lines {
                     capacity: l.capacity(),
                     rate: l.rate,
                     exhausted: l.budget.exceeded(),
+                    backup: l.backup,
+                    online: l.online(),
                 })
                 .collect(),
         }
@@ -439,6 +501,9 @@ pub struct ViewLine {
     pub rate: f64,
     /// Data budget used up: never route onto this line, not even via Windows.
     pub exhausted: bool,
+    pub backup: bool,
+    /// Plugged in and, as far as pings can tell, reaching the internet.
+    pub online: bool,
 }
 
 impl ViewLine {
@@ -488,10 +553,41 @@ impl View {
             .then_some(best)
     }
 
-    pub fn best_of(&self, dest: IpAddr, role: Option<Role>) -> Option<NetPath> {
-        self.lines
+    /// Lines that new traffic may use. Asking for a kind of line returns all
+    /// of that kind. Otherwise backup lines are left out while a normal line
+    /// works, and replace the dead ones when none does.
+    pub fn candidates(&self, role: Option<Role>) -> Vec<&ViewLine> {
+        let usable: Vec<&ViewLine> = self
+            .lines
             .iter()
             .filter(|l| l.usable && role.is_none_or(|r| l.role == r))
+            .collect();
+        if role.is_some() || !usable.iter().any(|l| l.backup) {
+            return usable;
+        }
+        if usable.iter().any(|l| !l.backup && l.online) {
+            return usable.into_iter().filter(|l| !l.backup).collect();
+        }
+        let online: Vec<&ViewLine> = usable.iter().copied().filter(|l| l.online).collect();
+        if online.is_empty() { usable } else { online }
+    }
+
+    /// Whether this interface is a line that new automatic traffic must avoid.
+    pub fn held_back(&self, if_index: u32) -> bool {
+        self.lines
+            .iter()
+            .any(|l| l.connected && l.if_index == if_index && (!l.usable || self.standby(&l.id)))
+    }
+
+    /// Whether a line is held back as a backup right now.
+    pub fn standby(&self, id: &str) -> bool {
+        self.lines.iter().any(|l| l.id == id && l.backup)
+            && !self.candidates(None).iter().any(|l| l.id == id)
+    }
+
+    pub fn best_of(&self, dest: IpAddr, role: Option<Role>) -> Option<NetPath> {
+        self.candidates(role)
+            .into_iter()
             .filter_map(|l| l.path_for(dest).map(|p| (l.load_score(), p)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, p)| p)
@@ -511,12 +607,25 @@ pub struct LineRouter {
 
 impl Router for LineRouter {
     fn paths(&self, dest: IpAddr) -> Result<Vec<NetPath>, String> {
+        self.select(dest, self.only)
+    }
+    fn wired(&self, dest: IpAddr) -> Result<Vec<NetPath>, String> {
+        if self.only == Some(Role::Mobile) {
+            return Err("Only the mobile line was allowed".into());
+        }
+        let v = self.view.read().unwrap().clone();
+        wired_paths(&v, dest, win::best_interface(dest))
+    }
+}
+
+impl LineRouter {
+    fn select(&self, dest: IpAddr, only: Option<Role>) -> Result<Vec<NetPath>, String> {
         let v = self.view.read().unwrap().clone();
         if is_local_destination(dest) {
             return Ok(vec![NetPath::system()]);
         }
         let Some(best) = v.owns_route(dest) else {
-            if self.only.is_some() {
+            if only.is_some() {
                 return Err("A VPN or virtual adapter routes this destination, so the requested line cannot be used.".into());
             }
             if v.lines.iter().any(|l| l.connected) && win::best_interface(dest).is_some() {
@@ -527,33 +636,82 @@ impl Router for LineRouter {
             }
             return Ok(vec![NetPath::system()]);
         };
-        let mut usable: Vec<&ViewLine> = v
-            .lines
-            .iter()
-            .filter(|l| l.usable && self.only.is_none_or(|r| l.role == r))
-            .collect();
-        if let (Some(r), true) = (self.only, usable.is_empty()) {
-            return Err(format!(
-                "No usable {} line",
-                if r == Role::Mobile { "mobile" } else { "wired" }
-            ));
-        }
-        if usable.is_empty() {
-            return Err(
-                "All connected lines are disabled. Enable a line under Connections.".into(),
-            );
-        }
-        usable.sort_by_key(|l| l.if_index != best);
-        let paths: Vec<NetPath> = usable.iter().filter_map(|l| l.path_for(dest)).collect();
-        if paths.is_empty() {
-            return Ok(vec![NetPath::system()]);
-        }
-        Ok(if v.active {
-            paths
-        } else {
-            paths.into_iter().take(1).collect()
-        })
+        select_paths(&v, dest, only, best)
     }
+}
+
+/// Paths that surely avoid a phone: Ethernet lines, bound to their interface.
+/// Wi-Fi is left out because it may be a phone's hotspot. Local addresses are
+/// allowed only where Windows reaches them over such a line.
+fn wired_paths(v: &View, dest: IpAddr, best: Option<u32>) -> Result<Vec<NetPath>, String> {
+    if dest.is_loopback() {
+        return Ok(vec![NetPath::system()]);
+    }
+    let mut lines = v.candidates(Some(Role::Wired));
+    lines.retain(|l| !l.rt.wifi.load(Relaxed));
+    if is_local_destination(dest) {
+        return lines
+            .iter()
+            .find(|l| Some(l.if_index) == best)
+            .and_then(|l| l.path_for(dest))
+            .map(|p| vec![p])
+            .ok_or_else(|| "This local address is not reached over Ethernet".into());
+    }
+    if !v
+        .lines
+        .iter()
+        .any(|l| l.connected && Some(l.if_index) == best)
+    {
+        return Err("A VPN or virtual adapter routes this destination".into());
+    }
+    lines.sort_by_key(|l| Some(l.if_index) != best);
+    let mut paths: Vec<NetPath> = lines.iter().filter_map(|l| l.path_for(dest)).collect();
+    if paths.is_empty() {
+        return Err("Ethernet is not available".into());
+    }
+    if !v.active {
+        paths.truncate(1);
+    }
+    Ok(paths)
+}
+
+/// The lines for a destination that Windows routes over interface `best`.
+fn select_paths(
+    v: &View,
+    dest: IpAddr,
+    only: Option<Role>,
+    best: u32,
+) -> Result<Vec<NetPath>, String> {
+    let mut usable = v.candidates(only);
+    let missing = |r: Role| {
+        format!(
+            "No usable {} line",
+            if r == Role::Mobile { "mobile" } else { "wired" }
+        )
+    };
+    if usable.is_empty() {
+        return Err(only.map(missing).unwrap_or_else(|| {
+            "All connected lines are disabled. Enable a line under Connections.".into()
+        }));
+    }
+    usable.sort_by_key(|l| l.if_index != best);
+    let paths: Vec<NetPath> = usable.iter().filter_map(|l| l.path_for(dest)).collect();
+    if paths.is_empty() {
+        // None of them has an address of this family, so Windows would decide.
+        // Never let it pick a line that was just left out.
+        return match only {
+            Some(r) => Err(missing(r)),
+            None if v.held_back(best) => {
+                Err("Only a line that is off or kept as a backup can reach this address.".into())
+            }
+            None => Ok(vec![NetPath::system()]),
+        };
+    }
+    Ok(if v.active {
+        paths
+    } else {
+        paths.into_iter().take(1).collect()
+    })
 }
 
 #[cfg(test)]
@@ -668,6 +826,169 @@ mod tests {
         lines.refresh_on(&[phone], (2026, 12, 22));
         assert_eq!(lines.list[0].budget.key, "2026-12");
         assert_eq!(period_key(Period::Day, (2027, 1, 5)), "2027-01-05");
+    }
+
+    #[test]
+    fn backup_line_waits_until_no_normal_line_works() {
+        let mut lines = Lines::default();
+        let mut eth = raw("Intel(R) Ethernet Controller I225-V", "Ethernet", true, 6);
+        eth.if_index = 3;
+        let mut phone = raw("Apple Mobile Device Ethernet", "Ethernet 2", true, 6);
+        phone.if_index = 7;
+        phone.ipv4 = vec![Ipv4Addr::new(172, 20, 10, 9)];
+        lines.refresh(&[eth.clone(), phone.clone()]);
+        let dest: IpAddr = "1.1.1.1".parse().unwrap();
+        // Interfaces a download would use, with Windows preferring `best`.
+        let used = |l: &Lines, active: bool, best: u32| -> Vec<u32> {
+            select_paths(&l.view(active), dest, None, best)
+                .unwrap()
+                .iter()
+                .map(|p| p.if_index.unwrap())
+                .collect()
+        };
+        let used6 = |l: &Lines, dest: IpAddr| -> Vec<u32> {
+            select_paths(&l.view(true), dest, None, 7)
+                .unwrap()
+                .iter()
+                .map(|p| p.if_index.unwrap())
+                .collect()
+        };
+        let proxied = |l: &Lines, role| l.view(true).best_of(dest, role).unwrap().if_index;
+        assert_eq!(used(&lines, true, 3), [3, 7], "both by default");
+        lines.list[1].backup = true;
+        assert_eq!(used(&lines, true, 3), [3]);
+        assert_eq!(used(&lines, false, 7), [3], "even if Windows prefers it");
+        assert_eq!(proxied(&lines, None), Some(3));
+        assert_eq!(proxied(&lines, Some(Role::Mobile)), Some(7), "pinned app");
+        let phone_id = lines.list[1].id.clone();
+        assert!(lines.view(true).standby(&phone_id));
+
+        // Cable in, internet gone: pings used to work and have stopped.
+        lines.list[0].pong = Instant::now().checked_sub(SILENT);
+        assert!(!lines.list[0].online());
+        assert_eq!(used(&lines, true, 3), [7]);
+        assert_eq!(used(&lines, false, 3), [7], "also without boost");
+        assert_eq!(proxied(&lines, None), Some(7));
+        assert!(!lines.view(true).standby(&phone_id));
+        // Both dead: try everything instead of nothing.
+        lines.list[1].pong = Instant::now().checked_sub(SILENT);
+        assert_eq!(used(&lines, true, 3), [3, 7]);
+        // A line that is clearly receiving is alive even if pings get lost.
+        lines.list[0].rate = 100.0;
+        assert_eq!(used(&lines, true, 3), [3]);
+        lines.list[0].rate = 0.0;
+        // Pings blocked from the start prove nothing.
+        lines.list[0].pong = None;
+        assert_eq!(used(&lines, true, 3), [3]);
+
+        // Unplugged.
+        lines.refresh(&[phone]);
+        assert_eq!(used(&lines, true, 7), [7]);
+        // "Ethernet only" fails closed.
+        assert!(select_paths(&lines.view(true), dest, Some(Role::Wired), 7).is_err());
+        let v6: IpAddr = "2606:4700::1111".parse().unwrap();
+        lines.refresh(&[eth]);
+        assert!(select_paths(&lines.view(true), v6, Some(Role::Wired), 3).is_err());
+
+        // The backup phone is the only line with IPv6 and Windows would use
+        // it: refuse instead of letting Windows go around the setting.
+        let mut phone6 = raw("Apple Mobile Device Ethernet", "Ethernet 2", true, 6);
+        phone6.if_index = 7;
+        phone6.ipv6 = vec!["2001:db8::2".parse().unwrap()];
+        let mut eth4 = raw("Intel(R) Ethernet Controller I225-V", "Ethernet", true, 6);
+        eth4.if_index = 3;
+        lines.refresh(&[eth4, phone6]);
+        assert!(lines.list[1].backup && lines.view(true).standby(&phone_id));
+        assert!(select_paths(&lines.view(true), v6, None, 7).is_err());
+        assert!(select_paths(&lines.view(true), v6, None, 3).is_ok());
+        lines.list[1].backup = false;
+        assert_eq!(used6(&lines, v6), [7], "allowed again");
+        lines.list[1].backup = true;
+        // The setting and the measured speed survive a restart.
+        lines.list[1].rt.set_measured(181.2);
+        let restored = Lines::from_known(&lines.known());
+        assert!(restored.list[1].backup && !restored.list[0].backup);
+        assert_eq!(restored.list[1].rt.speed(), Some(181.2));
+        assert_eq!(restored.list[0].rt.speed(), None);
+        // State written by 0.1.0 has neither field.
+        let old: Known =
+            serde_json::from_str(r#"{"name":"E","device":"D","role":"wired"}"#).unwrap();
+        assert!(!old.backup && old.speed == 0.0 && old.enabled);
+    }
+
+    #[test]
+    fn ethernet_only_never_leaves_the_cable() {
+        let mut lines = Lines::default();
+        let mut eth = raw("Intel(R) Ethernet Controller I225-V", "Ethernet", true, 6);
+        eth.if_index = 3;
+        let mut wifi = raw("Intel(R) Wi-Fi 6 AX200", "Wi-Fi", true, 71);
+        wifi.if_index = 5;
+        let mut phone = raw("Apple Mobile Device Ethernet", "Ethernet 2", true, 6);
+        phone.if_index = 7;
+        lines.refresh(&[eth, wifi.clone(), phone.clone()]);
+        let used = |l: &Lines, dest: &str, best: Option<u32>| {
+            wired_paths(&l.view(true), dest.parse().unwrap(), best).map(|p| {
+                p.iter()
+                    .map(|p| (p.if_index, p.bound()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let cable = Ok(vec![(Some(3), true)]);
+        for best in [3, 5, 7] {
+            assert_eq!(used(&lines, "1.1.1.1", Some(best)), cable, "{best}");
+        }
+        assert!(used(&lines, "1.1.1.1", Some(99)).is_err(), "VPN");
+        // Local addresses: bound to the cable, or refused. The phone's own
+        // network and Tailscale are "local" too.
+        assert_eq!(used(&lines, "192.168.1.5", Some(3)), cable);
+        assert!(used(&lines, "172.20.10.1", Some(7)).is_err());
+        assert!(used(&lines, "192.168.43.1", Some(5)).is_err());
+        assert!(used(&lines, "100.100.1.1", Some(99)).is_err());
+        assert!(used(&lines, "127.0.0.1", Some(1)).is_ok());
+        // A phone's hotspot over Wi-Fi is not Ethernet.
+        lines.refresh(&[wifi, phone]);
+        assert!(used(&lines, "1.1.1.1", Some(5)).is_err());
+        assert!(
+            lines
+                .view(true)
+                .best_of("1.1.1.1".parse().unwrap(), Some(Role::Wired))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn only_fresh_replies_from_the_current_address_prove_a_line() {
+        let mut lines = Lines::default();
+        let mut eth = raw("Intel(R) Ethernet Controller I225-V", "Ethernet", true, 6);
+        lines.refresh(&[eth.clone()]);
+        let old = Instant::now().checked_sub(SILENT).unwrap();
+        lines.list[0].since = old;
+        // The same old result, reported again every second.
+        lines.list[0].set_ping(Some((Some(12.0), old)));
+        assert!(!lines.list[0].online());
+        lines.list[0].set_ping(Some((Some(12.0), Instant::now())));
+        assert!(lines.list[0].online());
+        eth.ipv4 = vec![Ipv4Addr::new(10, 0, 0, 77)];
+        lines.refresh(&[eth]);
+        assert!(lines.list[0].pong.is_none(), "new address starts over");
+        lines.list[0].set_ping(Some((Some(12.0), old)));
+        assert!(lines.list[0].online(), "a ping from before says nothing");
+        assert_eq!(lines.list[0].latency, None);
+    }
+
+    #[test]
+    fn line_speed_learns_carefully_and_respects_the_limit() {
+        let rt = LineRt::default();
+        assert_eq!(rt.speed(), None);
+        rt.observe(180.0, false);
+        assert_eq!(rt.speed(), Some(180.0));
+        rt.observe(20.0, false);
+        assert_eq!(rt.speed(), Some(180.0), "a shared transfer never lowers it");
+        rt.observe(80.0, true);
+        assert_eq!(rt.speed(), Some(160.0));
+        rt.limiter.set_mbps(50.0);
+        assert_eq!(rt.speed(), Some(50.0));
+        assert_eq!(rt.measured(), 160.0);
     }
 
     #[test]
