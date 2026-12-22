@@ -39,7 +39,11 @@ const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const app = await _electron.launch({
     args: [".", "--ui-test"],
-    env: { ...process.env, LINKSHIFT_ENGINE_HOME: engineHome, LINKSHIFT_PROXY_PORT: "0" },
+    env: {
+      ...process.env,
+      LINKSHIFT_ENGINE_HOME: engineHome,
+      LINKSHIFT_PROXY_PORT: "0",
+    },
     timeout: 20000,
   });
   try {
@@ -57,7 +61,16 @@ const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
     await w.getByLabel("Backend mode").selectOption("live");
     await click("Connections");
     const state = () => w.evaluate(() => window.combiner.read());
-    const s = await state();
+    // waitForFunction does not wait for the promises of the preload bridge.
+    const until = async (f) => {
+      for (const end = Date.now() + 30000; ;) {
+        const s = await state();
+        if (f(s)) return s;
+        if (Date.now() > end) throw Error("Timed out: " + f);
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    };
+    const s = await until((s) => s.data && !s.data.caps.includes("simulate"));
     assert.equal(s.prefs.mode, "live");
     assert.ok(s.data, "engine connected: " + s.error);
     assert.ok(!s.data.caps.includes("simulate"));
@@ -72,12 +85,8 @@ const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
     const line = s.data.adapters.find((a) => a.connected);
     if (line) {
       await w.getByRole("switch", { name: "Use " + line.name }).click();
-      await w.waitForFunction(
-        (id) =>
-          window.combiner
-            .read()
-            .then((s) => !s.data.adapters.find((a) => a.id === id).enabled),
-        line.id,
+      await until(
+        (s) => !s.data.adapters.find((a) => a.id === line.id).enabled,
       );
       await w.getByRole("switch", { name: "Use " + line.name }).click();
       console.log("Toggled", line.name, "off and on");
@@ -97,14 +106,7 @@ const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
       .getByPlaceholder("https://example.com/archive.zip")
       .fill(`http://127.0.0.1:${server.address().port}/live-check.bin`);
     await click("Start download");
-    await w.waitForFunction(
-      () =>
-        window.combiner
-          .read()
-          .then((s) => s.data.jobs.some((j) => j.status === "Completed")),
-      null,
-      { timeout: 30000 },
-    );
+    await until((s) => s.data?.jobs.some((j) => j.status === "Completed"));
     await click("Downloads");
     await w.screenshot({ path: join(shots, "downloads.png") });
     assert.equal(

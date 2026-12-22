@@ -81,6 +81,10 @@ The package itself is never written to. State lives in the user profile:
 
 The app starts in Demo mode.
 
+## Checking a package
+
+Unzip it to a new folder and run `node tests/package.cjs <folder>`. It starts the packaged app with an isolated profile, so an installed LinkShift is not touched.
+
 ## Known gaps
 
 - **Unsigned.** Windows may show a security warning.
@@ -90,7 +94,7 @@ The app starts in Demo mode.
 
 - **LinkShift:** MIT, shipped as `LICENSE.txt`.
 - **Third-party components:** `packaging/notices.cjs` runs during the build. It:
-  - writes `THIRD_PARTY_NOTICES.md` (84 Rust crates and 43 npm packages as of 0.1.0)
+  - writes `THIRD_PARTY_NOTICES.md` (84 Rust crates and 45 npm packages as of 0.2.0)
   - copies each component's own license files into `licenses/`
   - fails the build on a copyleft or unknown license (`--check`)
 - **Electron and Chromium:** their notices ship as `LICENSE` and `LICENSES.chromium.html`.

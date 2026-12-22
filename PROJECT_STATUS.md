@@ -255,4 +255,5 @@ Still not run: torrent, browsers through the proxy, IPv6.
 - **Status:** In progress. Not published.
 - **Change:** `SECURITY.md`, and `docs/releases/0.2.0-tests-and-reviews.md` with every test, fix and review since 0.1.0. Correction: review 2 closed 8 findings and left 8 partly open, not 7 and 9 as said before.
 - **Evidence:** no known vulnerabilities in 106 crates and 173 npm packages (OSV and `npm audit`, 2026-12-22); no keys, e-mail address or private paths found in the Git history (pattern search). A clean result does not prove there are none. 0.1.0 has 0 downloads.
-- **Next:** build from a clean commit, inspect and start the package, then the owner enables private vulnerability reporting and approves publishing.
+- **Package:** contents inspected, unsigned as documented, no private data. `tests/package.cjs` starts and checks it.
+- **Next:** the owner enables private vulnerability reporting and approves publishing.
